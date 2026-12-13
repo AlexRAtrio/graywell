@@ -317,10 +317,10 @@ There are deliberately few of them. Each one changes how raiders behave, not onl
 - **GDScript** with static typing everywhere (`var x: int`, typed arrays, `class_name`). Switch to C# only if the AI code gets painful.
 - **gdUnit4** for tests
 - pixel-perfect 2D settings:
-  - viewport stretch mode `viewport`
+  - stretch mode `canvas_items`, so text and UI render sharp at the window's real resolution (playtest of M0: `viewport` mode at 480×270 made text unreadable)
   - integer scaling
   - nearest-neighbour texture filtering
-  - base resolution about 480×270
+  - base resolution 640×360 (2× = 720p, 3× = 1080p)
 
 **Core idea:** a **pure, deterministic simulation core** written as plain `RefCounted` classes, with no nodes, scenes or signals in it. The Godot scene tree only *displays* the core state and *forwards* input as commands. The same core runs in-game, in unit tests and headless for balancing.
 

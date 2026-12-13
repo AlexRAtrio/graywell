@@ -1,0 +1,18 @@
+# Godot
+.godot/
+*.import.tmp
+export_presets.cfg
+/build/
+
+# Local Godot binary (copied in for convenience, not versioned)
+/tools/godot/*.exe
+
+# gdUnit4 reports
+/reports/
+/addons/gdUnit4/GdUnitRunner.cfg
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.tmp
+.vscode/

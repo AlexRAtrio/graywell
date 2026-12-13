@@ -194,3 +194,75 @@ func test_free_crew_repair_at_night() -> void:
 	sim.structures[gun]["hp"] = 10.0
 	sim._crew_repair(1.0)
 	assert_float(float(sim.structures[gun]["hp"])).is_equal(10.0 + HordeSim.REPAIR_RATE * 2.0)
+
+
+func test_a_warband_gathers_outside_the_guns_then_charges_together() -> void:
+	var sim := _sim()
+	sim.night = 2
+	sim._pick_spawn_points()
+	sim._start_night()
+	for band: Dictionary in sim.bands:
+		if band.get("feint", false):
+			band["weight"] = 0.0
+	sim._scout_t = 1e9
+	var k := 0
+	while sim.bands[k].get("feint", false):
+		k += 1
+	assert_int(int(sim.bands[k]["stage"])).is_greater(0)
+	var most := 0
+	var charged := false
+	for _f: int in range(60 * 60):
+		sim._night_frame(DT)
+		most = maxi(most, int(sim.bands[k]["gathered"]))
+		for m: String in sim.messages:
+			if m.contains("charging"):
+				charged = true
+		sim.messages.clear()
+		if charged:
+			break
+	assert_int(most).is_greater_equal(15)
+	assert_bool(charged).is_true()
+
+
+func test_spitters_go_for_the_generator_first() -> void:
+	var sim := _sim()
+	sim.scrap = 1000.0
+	sim._place("generator", Vector2i(30, 32))
+	sim._place("turret", Vector2i(31, 34))
+	assert_int(sim._sabotage_rank(Vector2i(30, 32))).is_less(sim._sabotage_rank(Vector2i(31, 34)))
+	sim._start_night()
+	sim.to_spawn = 1
+	sim._spawn_acc = -1e9
+	sim._scout_t = 1e9
+	sim._add_raider(Vector2(26, 32))
+	sim.kind[0] = 2
+	sim.hp[0] = 100
+	for _k: int in range(400):
+		sim._type_actions(0, 2, sim.bucket_of[0])
+	assert_bool(sim.structures.has(Vector2i(30, 32))).is_false()
+	assert_bool(sim.structures.has(Vector2i(31, 34))).is_true()
+
+
+func test_from_night_two_one_warband_feints_while_the_others_mass() -> void:
+	var sim := _sim()
+	sim.night = 3
+	sim._pick_spawn_points()
+	sim._start_night()
+	var feints := 0
+	for band: Dictionary in sim.bands:
+		if band.get("feint", false):
+			feints += 1
+			assert_int(int(band["stage"])).is_equal(-1)
+	assert_int(feints).is_equal(1)
+
+
+func test_the_swarm_remembers_a_catapult_and_marks_it() -> void:
+	var sim := _sim()
+	sim.scrap = 1000.0
+	sim._place("catapult", Vector2i(40, 32))
+	sim.planner.add_threat_area(Vector2(40, 32), 3.0, 4.0)
+	sim.planner.remember(1.0)
+	sim.night = 2
+	sim.plan_wave()
+	assert_that(sim.marked).is_equal(Vector2i(40, 32))
+	assert_str(sim.wave_reason).contains("catapult to the west")

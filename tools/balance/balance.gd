@@ -57,6 +57,16 @@ func _campaign(bot: String, seed: int, nights: int) -> void:
 				sc += 1 if sim.scout[i] != 0 else 0
 				if sim.pos[i].distance_to(sim.prev[i]) < 0.01:
 					stuck += 1
+			var hold := [0, 0, 0]
+			for i: int in range(sim.n):
+				hold[sim.holding[i]] += 1
+			var gs := []
+			for bd: Dictionary in sim.bands:
+				gs.append([bd["stage"], bd["gathered"], snappedf(float(bd["wait"]), 0.1)])
+			print("   holding ", hold, " bands ", gs)
+			for i: int in range(mini(sim.n, 6)):
+				var c := Vector2i(sim.pos[i].round())
+				print("     ", sim.pos[i], " kind ", sim.kind[i], " caution ", sim.caution[i], " dist ", sim.dist[sim.grid.index_of(c)], " dir ", sim.flows[sim._field_of(sim.kind[i], sim.caution[i])][sim.grid.index_of(c)], " lure ", sim._lure[sim.grid.index_of(c)], " struct-adj ", sim.structures.has(c + Vector2i(sim.flows[sim._field_of(sim.kind[i], sim.caution[i])][sim.grid.index_of(c)].round())))
 			print("   still on the map: %d (fleeing %d, scouts %d, not moving %d), to spawn %d" % [sim.n, fl, sc, stuck, sim.to_spawn])
 		sim.messages.clear()
 		sim.deaths.clear()

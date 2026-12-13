@@ -39,10 +39,10 @@ const CROWD := 2
 const PUSH := 0.35
 const SHOCK_PER_DEATH := 0.9
 const SHOCK_DECAY := 0.80
-const SHOCK_FEAR := 0.9
-const CONTAGION := 0.10
+const SHOCK_FEAR := 0.7
+const CONTAGION := 0.07
 const RECOVER := 0.05
-const PANIC_AT := 0.25
+const PANIC_AT := 0.2
 const RALLY_AT := 0.6
 const ZOOM_LEVELS: Array[float] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0]
 # Raider types: grunt, brute, sniper, officer (rows of art/horde.png).
@@ -76,6 +76,26 @@ const DANGER_PER_DEATH := 2.5
 const DANGER_PER_SHOT := 0.15              # cells a shooter fires into get warier
 const DANGER_DECAY := 0.96                 # per second (half-life ~17 s)
 const REPLAN_FRAMES := 12
+# What the horde works out without seeing it. A kill marks the probable reach
+# of the gun that fired (its position guessed to within a couple of tiles);
+# a catapult strike or a mine marks the whole neighbourhood.
+const THREAT_PER_KILL := 0.25
+const THREAT_GUESS := 1.5          # tiles of error in where they think the gun is
+const THREAT_BLAST := 1.2
+# Scouts: fast, careful raiders sent at dusk and every SCOUT_EVERY seconds.
+# Every defence they see gets marked for the whole horde; near the beacon
+# they turn back.
+const SCOUTS := 3
+const SCOUT_EVERY := 20.0
+const SCOUT_SPEED := 2.6
+const SCOUT_SIGHT := 7.0
+const SCOUT_TURN_BACK := 5         # steps from the beacon
+const THREAT_SEEN := 0.8
+# Concentrated attacks: the first spawn point is the main thrust and gets
+# MAIN_THRUST of the wave; raiders come in surges, SURGE_ON of every SURGE_EVERY s.
+const MAIN_THRUST := 0.6
+const SURGE_EVERY := 12.0
+const SURGE_ON := 4.0
 # Ragdolls: the killing shot throws the body back and up; it spins, bounces,
 # slides to a stop lying down, stays a while and fades.
 const CORPSE_MAX := 2500
@@ -139,6 +159,10 @@ var flows: Array[PackedVector2Array] = []
 var planner: RefCounted                 # FlowPlanner: routes, danger map, flee field
 var caution := PackedByteArray()
 var boss := PackedByteArray()           # 1 = the warlord
+var scout := PackedByteArray()          # 0 = not a scout, 1 = scouting, 2 = heading home
+var nerve := PackedFloat32Array()       # how hard fear hits this one (0.3 .. 1.7)
+var _scout_t := 0.0
+var _seen := {}                         # defences the scouts have reported tonight
 var warlord_at := Vector2(-999, -999)   # where the warlord is (off-map: none)
 var _warlord_sent := false        # per raider: caution score + 5 (0..10)
 var _replan_next := 0
@@ -280,7 +304,7 @@ func _new_game() -> void:
 
 
 func _alloc() -> void:
-	for arr_name: String in ["pos", "prev", "courage", "bucket_of", "kind", "hp", "fleeing", "flee_t", "born", "stepped_at", "caution", "boss"]:
+	for arr_name: String in ["pos", "prev", "courage", "bucket_of", "kind", "hp", "fleeing", "flee_t", "born", "stepped_at", "caution", "boss", "scout", "nerve"]:
 		var arr: Variant = get(arr_name)
 		arr.resize(CAPACITY)
 		set(arr_name, arr)
@@ -517,6 +541,8 @@ func _start_night() -> void:
 		return
 	phase = "night"
 	_warlord_sent = false
+	_scout_t = 0.0
+	_seen.clear()
 	warlord_at = Vector2(-999, -999)
 	planner.clear_danger()
 	to_spawn = WAVE_SIZE[night - 1]
@@ -550,11 +576,26 @@ func _end_night() -> void:
 func _spawn_tick(delta: float) -> void:
 	if to_spawn <= 0:
 		return
-	_spawn_acc += float(WAVE_SIZE[night - 1]) / WAVE_SECONDS * delta
+	_scout_t -= delta
+	if _scout_t <= 0.0:
+		_scout_t = SCOUT_EVERY
+		for k: int in range(SCOUTS):
+			if n >= CAPACITY:
+				break
+			var ssp: Vector2i = spawn_points[_rng.randi() % spawn_points.size()]
+			_add_raider(Vector2(ssp))
+			kind[n - 1] = 0
+			hp[n - 1] = 1
+			scout[n - 1] = 1
+			caution[n - 1] = 10
+			nerve[n - 1] = 0.5
+	# Surges: all of a surge period's raiders arrive in its first SURGE_ON s.
+	if fmod(_night_time, SURGE_EVERY) < SURGE_ON:
+		_spawn_acc += float(WAVE_SIZE[night - 1]) / WAVE_SECONDS * SURGE_EVERY / SURGE_ON * delta
 	while _spawn_acc >= 1.0 and to_spawn > 0 and n < CAPACITY:
 		_spawn_acc -= 1.0
 		to_spawn -= 1
-		var sp: Vector2i = spawn_points[_rng.randi() % spawn_points.size()]
+		var sp: Vector2i = spawn_points[0] if _rng.randf() < MAIN_THRUST or spawn_points.size() == 1 else spawn_points[1 + _rng.randi() % (spawn_points.size() - 1)]
 		var at := Vector2(sp) + Vector2(_rng.randf_range(-0.8, 0.8), _rng.randf_range(-0.8, 0.8))
 		at = at.clamp(Vector2.ZERO, Vector2(MAP_W - 1, MAP_H - 1))
 		if not _open(at):
@@ -597,6 +638,10 @@ func _add_raider(at: Vector2) -> void:
 	caution[i] = clampi(6 + _rng.randi_range(-3, 3) + _rng.randi_range(-2, 2), 0, 10)
 	fleeing[i] = 0
 	boss[i] = 0
+	scout[i] = 0
+	# Nerve varies a lot between individuals: most are steady, some brittle,
+	# a few fearless.
+	nerve[i] = clampf(_rng.randfn(0.85, 0.35), 0.25, 1.7)
 	flee_t[i] = 0.0
 	born[i] = _night_time
 	stepped_at[i] = _frame
@@ -621,6 +666,8 @@ func _remove_raider(i: int) -> void:
 		fleeing[i] = fleeing[n]
 		caution[i] = caution[n]
 		boss[i] = boss[n]
+		scout[i] = scout[n]
+		nerve[i] = nerve[n]
 		flee_t[i] = flee_t[n]
 		born[i] = born[n]
 		stepped_at[i] = stepped_at[n]
@@ -680,7 +727,7 @@ func _step(from: int, to: int, dt: float) -> void:
 		if boss[i]:
 			c = 1.0
 			warlord_at = p
-		c -= (shock[b] * SHOCK_FEAR + fear[b] * CONTAGION) * TYPE_FEAR[t] * (1.0 + (caution[i] - 5) * CAUTION_FEAR) * dt
+		c -= (shock[b] * SHOCK_FEAR + fear[b] * CONTAGION) * TYPE_FEAR[t] * nerve[i] * (1.0 + (caution[i] - 5) * CAUTION_FEAR) * dt
 		c = minf(1.0, c + RECOVER * dt)
 		courage[i] = maxf(0.0, c)
 		if not fleeing[i] and c < PANIC_AT:
@@ -708,6 +755,14 @@ func _step(from: int, to: int, dt: float) -> void:
 					continue
 				_damage_structure(ahead, TYPE_DPS[t] * dt)
 				speed = 0.0
+		if scout[i] != 0 and not fleeing[i]:
+			speed = SCOUT_SPEED
+			if scout[i] == 2:
+				dir = flee_field[cx + cy * w]
+			else:
+				_scout_look(p)
+				if dist[cx + cy * w] >= 0 and dist[cx + cy * w] <= SCOUT_TURN_BACK:
+					scout[i] = 2
 		# Raiders close to the keeper go for them instead of the beacon.
 		if not fleeing[i] and keeper_down <= 0.0 and p.distance_squared_to(kp) < 4.0:
 			dir = (kp - p).normalized()
@@ -733,6 +788,9 @@ func _step(from: int, to: int, dt: float) -> void:
 			continue
 		if not fleeing[i] and Vector2i(ncx, ncy) == map.beacon:
 			beacon_hp -= 1
+			_remove_raider(i)
+			continue
+		if scout[i] == 2 and grid.is_edge(Vector2i(ncx, ncy)):
 			_remove_raider(i)
 			continue
 		if fleeing[i] and (grid.is_edge(Vector2i(ncx, ncy)) or flee_t[i] > SCATTER_SECONDS):
@@ -863,6 +921,9 @@ func _shoot(s: Dictionary, delta: float, color: Color) -> void:
 	hp[i] -= 1
 	var push_dir := (pos[i] - Vector2(s["pos"])).normalized()
 	if hp[i] == 0:
+		# The others work out roughly where that came from and how far it reaches.
+		var guess := Vector2(s["pos"]) + Vector2(_rng.randf_range(-THREAT_GUESS, THREAT_GUESS), _rng.randf_range(-THREAT_GUESS, THREAT_GUESS))
+		planner.add_threat_area(guess, r * 0.8, THREAT_PER_KILL)
 		_kill(i, push_dir)
 	else:
 		# A hit that doesn't kill still staggers them back.
@@ -981,6 +1042,23 @@ func _type_actions(i: int, t: int, b: int) -> void:
 					shock[nb] *= 1.0 - OFFICER_CALM
 
 
+## A scout notes every defence within sight, once per night, for everyone.
+func _scout_look(p: Vector2) -> void:
+	for list: Array in [turrets, catapults]:
+		for st: Dictionary in list:
+			var sp: Vector2 = st["pos"]
+			if not _seen.has(st["cell"]) and p.distance_squared_to(sp) <= SCOUT_SIGHT * SCOUT_SIGHT:
+				_seen[st["cell"]] = true
+				var reach: float = st.get("range", 6.0)
+				if list == catapults:
+					reach = 5.0
+				planner.add_threat_area(sp, reach * 0.9, THREAT_SEEN)
+	for c: Vector2i in lights:
+		if not _seen.has(c) and p.distance_squared_to(Vector2(c)) <= SCOUT_SIGHT * SCOUT_SIGHT:
+			_seen[c] = true
+			planner.add_threat_area(Vector2(c), float(BUILD["light"]["radius"]), THREAT_SEEN * 0.5)
+
+
 func _impact(at: Vector2) -> void:
 	_explode(at, float(BUILD["catapult"]["radius"]), 1.0)
 
@@ -988,6 +1066,8 @@ func _impact(at: Vector2) -> void:
 ## Everything within r dies and is thrown outward; the crowd around panics.
 func _explode(at: Vector2, r: float, extra: float) -> void:
 	_blasts.append({"p": at, "t": 0.0, "r": r})
+	# Where one strike landed, more may follow: mark the neighbourhood.
+	planner.add_threat_area(at, r + 3.0, THREAT_BLAST)
 	_splats.append({"p": at, "t": CORPSE_STAY})
 	_scare(at, r * 2.5, true)
 	var victims: Array[int] = []
@@ -1219,7 +1299,11 @@ func _upload() -> void:
 		buf[k] = sc; buf[k + 1] = 0.0; buf[k + 2] = 0.0; buf[k + 3] = p.x * TILE + 8.0
 		buf[k + 4] = 0.0; buf[k + 5] = sc; buf[k + 6] = 0.0; buf[k + 7] = p.y * TILE + 4.0 - (sc - 1.0) * 6.0
 		var tint := 1.25 if scared else 1.0
-		buf[k + 8] = tint; buf[k + 9] = tint; buf[k + 10] = 0.8 if scared else 1.0; buf[k + 11] = alpha
+		var blue := 0.8 if scared else 1.0
+		if scout[i] != 0:
+			tint = 1.3   # scouts: pale yellow, easy to pick out
+			blue = 0.55
+		buf[k + 8] = tint; buf[k + 9] = tint; buf[k + 10] = blue; buf[k + 11] = alpha
 		buf[k + 12] = float((frame + i) % 2 + 4) if scared else float((frame + i) % 4)
 		buf[k + 13] = float(kind[i])
 		buf[k + 14] = 1.0 if pos[i].x < a.x else 0.0
@@ -1350,7 +1434,8 @@ func _draw_fx() -> void:
 		_fx.draw_line(f["a"] * TILE + Vector2(8, 6), f["b"] * TILE + Vector2(8, 6), f["color"], 1.0)
 	if phase == "day":
 		# Where tonight's horde comes from, and how many.
-		var per_point := WAVE_SIZE[night - 1] / spawn_points.size()
+		var main_n := roundi(WAVE_SIZE[night - 1] * (MAIN_THRUST if spawn_points.size() > 1 else 1.0))
+		var side_n := (WAVE_SIZE[night - 1] - main_n) / maxi(1, spawn_points.size() - 1)
 		for sp: Vector2i in spawn_points:
 			# The route the bulk of the horde will take from here (grunts' field).
 			var cell := sp
@@ -1367,7 +1452,7 @@ func _draw_fx() -> void:
 			var pulse := 0.5 + 0.5 * sin(map.time * 4.0)
 			_fx.draw_circle(p, 10.0 + 4.0 * pulse, Color(1, 0.3, 0.2, 0.25))
 			_fx.draw_circle(p, 5.0, Color("#bd432b"))
-			_fx.draw_string(ThemeDB.fallback_font, p + Vector2(10, -6), "~%d" % per_point,
+			_fx.draw_string(ThemeDB.fallback_font, p + Vector2(10, -6), ("MAIN ~%d" % main_n) if sp == spawn_points[0] else "~%d" % side_n,
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#ffe0d0"))
 		if grid.in_bounds(_hover):
 			var r := Rect2(Vector2(_hover) * TILE, Vector2(TILE, TILE))
@@ -1458,7 +1543,7 @@ func _build_ui() -> void:
 
 
 const HELP_TEXT := """[b]HOLD THE BEACON FOR 8 NIGHTS[/b]
-A rescue ship is coming, guided by your beacon. It lands after the eighth night. On nights 4 and 8 a [color=#d47a6a]warlord[/color] comes: he never panics and rallies raiders round him (red circle). Kill him and the horde breaks. Each night a horde walks in from the map edges and heads for the beacon (centre). Every raider that touches it takes 1 HP. At 0 you lose.
+A rescue ship is coming, guided by your beacon. It lands after the eighth night. The horde sends [color=#e8e08a]scouts[/color] (pale yellow) ahead to find your defences, and works out roughly where your guns must be from where its raiders die. Its main thrust comes from the spawn marked MAIN, in surges. On nights 4 and 8 a [color=#d47a6a]warlord[/color] comes: he never panics and rallies raiders round him (red circle). Kill him and the horde breaks. Each night a horde walks in from the map edges and heads for the beacon (centre). Every raider that touches it takes 1 HP. At 0 you lose.
 
 [b]DAY[/b]  (time is stopped, take your time)
 [color=#ff9a80]Red markers[/color] = where tonight's horde comes from. [color=#ff9a80]Red line[/color] = the route it will walk.

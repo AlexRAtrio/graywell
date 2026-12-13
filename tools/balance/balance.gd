@@ -15,6 +15,8 @@ const DT := 1.0 / 60.0
 const MAX_NIGHT_SECONDS := 600.0
 
 var _trace := false
+var _last_d := PackedInt32Array()
+var _why := {}
 
 
 func _initialize() -> void:
@@ -53,7 +55,7 @@ func _campaign(bot: String, seed: int, nights: int) -> void:
 			sim._night_frame(DT)
 			t += DT
 			frame += 1
-			if _trace and frame % 1800 == 0:
+			if _trace and frame % 600 == 0:
 				var ring := 0
 				var hold := 0
 				var md := 0.0
@@ -66,7 +68,35 @@ func _campaign(bot: String, seed: int, nights: int) -> void:
 						ring += 1
 					if sim.holding[i] == 1:
 						hold += 1
-				print("     t %3d  on map %4d  to spawn %4d  near the base %4d  holding %3d  mean dist %.1f  mean caution %.1f" % [int(t), sim.n, sim.to_spawn, ring, hold, md / maxf(1, sim.n), cau / maxf(1, sim.n)])
+				var backing := 0
+				for i: int in range(mini(sim.n, _last_d.size())):
+					var dn: int = sim.dist[sim.grid.index_of(Vector2i(sim.pos[i].round()))]
+					if sim.fleeing[i] == 0 and dn > _last_d[i] + 2 and dn < 40:
+						backing += 1
+						var c := Vector2i(sim.pos[i].round())
+						var f: int = sim._field_of(sim.kind[i], sim.caution[i])
+						var nx := c + Vector2i(sim.flows[f][sim.grid.index_of(c)].round())
+						var key := "f%d cau%d flowUp%s scout%d fury%d hold%d kind%d" % [f, sim.caution[i], str(sim.dist[sim.grid.index_of(nx)] > dn), sim.scout[i], int(sim.fury[i] > 0), sim.holding[i], sim.kind[i]]
+						_why[key] = int(_why.get(key, 0)) + 1
+				_last_d.resize(sim.n)
+				for i: int in range(sim.n):
+					_last_d[i] = sim.dist[sim.grid.index_of(Vector2i(sim.pos[i].round()))]
+				var fl := 0
+				var hitting := 0
+				var furious := 0
+				for i: int in range(sim.n):
+					fl += sim.fleeing[i]
+					if sim.pos[i].distance_squared_to(sim.prev[i]) < 0.0004 and sim.holding[i] != 1:
+						hitting += 1
+					if sim.fury[i] > 0.0:
+						furious += 1
+				print("     backing off %4d" % backing)
+				var ks := _why.keys()
+				ks.sort_custom(func(a, b2): return _why[a] > _why[b2])
+				for kk in ks.slice(0, 5):
+					print("        ", kk, " ", _why[kk])
+				_why.clear()
+				print("     t %3d  on map %4d  spawn %4d  near %4d  holding %3d  fleeing %3d  stopped %3d  furious %3d  dist %.1f  caution %.1f  beacon %d  walls %d" % [int(t), sim.n, sim.to_spawn, ring, hold, fl, hitting, furious, md / maxf(1, sim.n), cau / maxf(1, sim.n), sim.beacon_hp, sim.structures.size()])
 		if sim.phase == "night":
 			var fl := 0
 			var sc := 0
@@ -129,6 +159,33 @@ func _build(bot: String, sim: HordeSim, rng: RandomNumberGenerator) -> void:
 				if sim.scrap < 40:
 					break
 				_try(sim, "turret", b + Vector2i(rng.randi_range(-4, 4), rng.randi_range(3, 8)))
+		"gaps":
+			# Like a player: guns and a catapult inside the plateau, then walls
+			# in the gaps of its cliff ring with what's left.
+			var spots: Array[Vector2i] = []
+			for y: int in range(-9, 10):
+				for x: int in range(-11, 12):
+					var r := (Vector2(x, y) * Vector2(1.0, 1.35)).length()
+					if r > 7.0 and r < 10.5:
+						spots.append(b + Vector2i(x, y))
+			var budget := sim.scrap * 0.7
+			var turn := 0
+			for _k: int in range(400):
+				if sim.scrap < 40 or spots.is_empty() or sim.scrap < float(sim.scrap) - budget:
+					break
+				var before := sim.scrap
+				_try(sim, ["turret", "turret", "catapult", "mg", "generator", "light"][turn % 6], spots[rng.randi() % spots.size()])
+				if sim.scrap < before:
+					budget -= before - sim.scrap
+					turn += 1
+				if budget <= 0:
+					break
+			for y: int in range(-16, 17):
+				for x: int in range(-20, 21):
+					var c := b + Vector2i(x, y)
+					var r := (Vector2(x, y) * Vector2(1.0, 1.35)).length()
+					if r > 12.5 and r < 17.0 and sim.grid.in_bounds(c) and sim.grid.get_terrain(c) == TileGrid.Terrain.OPEN:
+						_try(sim, "wall", c)
 		"mixed":
 			var order := ["mg", "catapult", "light", "turret"]
 			for _k: int in range(3000):

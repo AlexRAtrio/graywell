@@ -24,55 +24,81 @@ var show_grid := false
 var _tint := FastNoiseLite.new()
 
 
-## A mostly open plain: lots of room to build. A few rock outcrops, small
-## stands of trees, a frozen pond or two, the roads and a couple of ruins.
+const WATER := 3   # extra ground kind: deep river, impassable (terrain ROCK)
+const WATER_C := Color("#4f7f9a")
+const WATER_LIGHT := Color("#7fa9c0")
+
+
+## The first designed level, "the Graywell pass": a broad valley between cliffs
+## to the north and south. The beacon sits in the middle. A river cuts the
+## east side, crossed by two bridges; the west is open ground. A couple of
+## rock spurs and ruins break the plain, but most of it is free to build on.
 func generate(width: int, height: int, seed_value: int) -> void:
 	grid = TileGrid.new(width, height)
 	ground.resize(width * height)
 	ground.fill(Ground.SNOW)
 	pines.clear()
-	beacon = Vector2i(width / 2, height / 2)
+	beacon = Vector2i(width / 2 - 6, height / 2)
 	var noise := FastNoiseLite.new()
 	noise.seed = seed_value
-	noise.frequency = 0.05
-	var noise2 := FastNoiseLite.new()
-	noise2.seed = seed_value + 7
-	noise2.frequency = 0.09
+	noise.frequency = 0.08
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_value
+	var river_x := beacon.x + 20
 	for y: int in range(height):
 		for x: int in range(width):
 			var c := Vector2i(x, y)
-			if TileGrid.distance(c, beacon) <= 10:
-				continue
-			var nv := noise.get_noise_2d(x, y)
-			var mv := noise2.get_noise_2d(x, y)
-			if nv > 0.47:
+			var edge := 7.0 + noise.get_noise_1d(x * 1.7) * 4.0
+			var edge_s := 7.0 + noise.get_noise_1d(x * 1.7 + 300.0) * 4.0
+			# Cliffs north and south, with two spurs reaching into the valley.
+			var spur := 0.0
+			if absi(x - (beacon.x - 22)) < 3:
+				spur = 12.0 - absi(x - (beacon.x - 22)) * 2.0
+			if y < edge + spur * 0.9 or y > height - 1 - edge_s - (spur * 0.6 if absi(x - (beacon.x - 12)) < 3 else 0.0):
 				grid.set_terrain(c, TileGrid.Terrain.ROCK)
-			elif nv < -0.62:
-				ground[x + y * width] = Ground.ICE
-			elif mv > 0.48 and rng.randf() < 0.6:
+				continue
+			if absi(x - (beacon.x - 12)) < 3 and y > height - 1 - edge_s - 10.0 + absi(x - (beacon.x - 12)) * 2.0:
+				grid.set_terrain(c, TileGrid.Terrain.ROCK)
+				continue
+			# The river, three wide, wandering a little.
+			var rx := river_x + roundi(noise.get_noise_1d(y * 2.0 + 50.0) * 3.0)
+			if x >= rx - 1 and x <= rx + 1:
+				ground[x + y * width] = WATER
+				grid.set_terrain(c, TileGrid.Terrain.ROCK)
+				continue
+			var d := TileGrid.distance(c, beacon)
+			if d > 10 and noise.get_noise_2d(x * 1.3, y * 1.3) > 0.45 and rng.randf() < 0.7:
 				pines[c] = true
+	# Roads: the valley road west-east through the beacon; two bridges.
 	for x: int in range(width):
-		var y := beacon.y + roundi(noise.get_noise_1d(x * 3.0) * 4.0)
+		var y := beacon.y + roundi(noise.get_noise_1d(x * 2.0 + 900.0) * 2.0)
 		for t: int in [y, y + 1]:
-			_road(Vector2i(x, t))
-	for y: int in range(height):
-		var x := beacon.x + roundi(noise.get_noise_1d(y * 3.0 + 99.0) * 4.0)
-		for t: int in [x, x + 1]:
-			_road(Vector2i(t, y))
-	for i: int in range(4):
-		var w := rng.randi_range(4, 6)
-		var h := rng.randi_range(3, 5)
-		var at := Vector2i(rng.randi_range(2, width - w - 3), rng.randi_range(2, height - h - 3))
-		if TileGrid.distance(at, beacon) < 14:
-			continue
-		for x: int in range(w):
-			for y: int in range(h):
-				if (x == 0 or y == 0 or x == w - 1 or y == h - 1) and rng.randf() < 0.6:
+			_bridge_road(Vector2i(x, t))
+	var north_y := beacon.y - 12
+	for x: int in range(river_x - 6, width):
+		for t: int in [north_y, north_y + 1]:
+			_bridge_road(Vector2i(x, t))
+	for y: int in range(north_y, beacon.y + 1):
+		_bridge_road(Vector2i(river_x - 6, y))
+	# Ruins on the west plain.
+	for at: Vector2i in [beacon + Vector2i(-30, -6), beacon + Vector2i(-16, 8)]:
+		for x: int in range(5):
+			for y: int in range(4):
+				if (x == 0 or y == 0 or x == 4 or y == 3) and rng.randf() < 0.65:
 					grid.set_terrain(at + Vector2i(x, y), TileGrid.Terrain.WALL)
 	grid.set_terrain(beacon, TileGrid.Terrain.BEACON)
 	queue_redraw()
+
+
+func _bridge_road(c: Vector2i) -> void:
+	if not grid.in_bounds(c) or TileGrid.distance(c, beacon) <= 7:
+		return
+	var i := c.x + c.y * grid.width
+	if grid.get_terrain(c) == TileGrid.Terrain.ROCK and ground[i] != WATER:
+		return   # roads don't cut through cliffs
+	grid.set_terrain(c, TileGrid.Terrain.OPEN)
+	ground[i] = Ground.ROAD
+	pines.erase(c)
 
 
 func _draw() -> void:
@@ -93,6 +119,10 @@ func _draw() -> void:
 						var s := hash(c * 7 + Vector2i(k, k * 3))
 						draw_rect(Rect2(r.position + Vector2(s % 14, (s / 14) % 14), Vector2(1, 1)), GRAVEL_EDGE)
 					_edges(c, r, func(n: Vector2i) -> bool: return not grid.in_bounds(n) or ground[n.x + n.y * w] == Ground.ROAD, GRAVEL_EDGE, 1.0)
+				WATER:
+					draw_rect(r, WATER_C)
+					if hv % 3 == 0:
+						draw_line(r.position + Vector2(2 + hv % 5, 5), r.position + Vector2(8 + hv % 5, 5), WATER_LIGHT)
 				Ground.ICE:
 					draw_rect(r, ICE)
 					if hv % 3 == 0:
@@ -125,7 +155,9 @@ func _draw() -> void:
 			var r := Rect2(p, Vector2(TILE, TILE))
 			match grid.get_terrain(c):
 				TileGrid.Terrain.ROCK:
-					_block(c, r, ROCK, ROCK_TOP, func(n: Vector2i) -> bool: return grid.get_terrain(n) == TileGrid.Terrain.ROCK)
+					if ground[x + y * w] == WATER:
+						continue
+					_block(c, r, ROCK, ROCK_TOP, func(n: Vector2i) -> bool: return grid.get_terrain(n) == TileGrid.Terrain.ROCK and not (grid.in_bounds(n) and ground[n.x + n.y * grid.width] == WATER))
 				TileGrid.Terrain.WALL:
 					if structures.has(c):
 						if structures[c]["kind"] != "wall":
@@ -159,6 +191,8 @@ func _solid(c: Vector2i) -> bool:
 	var t := grid.get_terrain(c)
 	if t == TileGrid.Terrain.WALL and structures.has(c) and structures[c]["kind"] != "wall":
 		return false
+	if ground[c.x + c.y * grid.width] == WATER:
+		return false
 	return t == TileGrid.Terrain.ROCK or t == TileGrid.Terrain.WALL
 
 
@@ -173,6 +207,7 @@ func _is_stone(n: Vector2i) -> bool:
 ## A solid block that merges with same-kind neighbours: outlined only on the
 ## sides that face something else, with a lighter band on an open top side.
 func _block(c: Vector2i, r: Rect2, fill: Color, top: Color, same: Callable) -> void:
+	# (water cells count as "other" so cliffs get an outline along the river)
 	draw_rect(r, INK)
 	var n: bool = not same.call(c + Vector2i(0, -1))
 	var s: bool = not same.call(c + Vector2i(0, 1))

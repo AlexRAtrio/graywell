@@ -1408,7 +1408,7 @@ func _build_ui() -> void:
 
 
 const HELP_TEXT := """[b]HOLD THE BEACON FOR 5 NIGHTS[/b]
-Each night a horde walks in from the map edges and heads for the beacon (centre). Every raider that touches it takes 1 HP. At 0 you lose.
+A rescue ship is coming, guided by your beacon. It lands after the fifth night. Each night a horde walks in from the map edges and heads for the beacon (centre). Every raider that touches it takes 1 HP. At 0 you lose.
 
 [b]DAY[/b]  (time is stopped, take your time)
 [color=#ff9a80]Red markers[/color] = where tonight's horde comes from. [color=#ff9a80]Red line[/color] = the route it will walk.
@@ -1502,7 +1502,8 @@ func _refresh_ui() -> void:
 
 
 func _refresh_hud() -> void:
-	var t := "Night %d/%d   Scrap %d   Beacon %d/%d" % [night, NIGHTS, floori(scrap), maxi(0, beacon_hp), BEACON_HP]
+	var left := NIGHTS - night + (0 if phase == "night" else 1)
+	var t := "Night %d/%d   Ship lands in %d night%s   Scrap %d   Beacon %d/%d" % [night, NIGHTS, left, "" if left == 1 else "s", floori(scrap), maxi(0, beacon_hp), BEACON_HP]
 	if phase == "night":
 		var scared := 0
 		for f: int in fear:

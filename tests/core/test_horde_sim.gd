@@ -107,3 +107,41 @@ func test_a_slaughter_can_make_the_survivors_furious() -> void:
 			if sim.fury[i] > 0.0:
 				furious += 1
 	assert_int(furious).is_greater(0)
+
+
+func test_upgrades_apply_to_old_and_new_buildings() -> void:
+	var sim := _sim()
+	sim.scrap = 1000.0
+	sim._place("wall", Vector2i(40, 30))
+	assert_bool(sim.buy_upgrade("range")).is_true()
+	assert_bool(sim.buy_upgrade("walls")).is_true()
+	for st: Dictionary in sim.turrets:
+		assert_float(float(st["range"])).is_equal(float(HordeSim.BUILD["turret"]["range"]) + 1.0)
+	assert_float(float(sim.structures[Vector2i(40, 30)]["max_hp"])).is_equal(60.0)
+	sim._place("wall", Vector2i(40, 31))
+	assert_float(float(sim.structures[Vector2i(40, 31)]["hp"])).is_equal(60.0)
+	sim.upgrades["range"] = 3
+	assert_bool(sim.buy_upgrade("range")).is_false()
+
+
+func test_the_horde_brings_sappers_against_walls_and_snipers_against_guns() -> void:
+	var walls := _sim()
+	walls.night = 3
+	for x: int in range(30, 70):
+		walls._place("wall", Vector2i(x, 20), true)
+	walls._intel_share = 1.0
+	walls.plan_wave()
+	var guns := _sim()
+	guns.night = 3
+	for x: int in range(30, 50, 2):
+		guns._place("turret", Vector2i(x, 20), true)
+	guns._intel_share = 1.0
+	guns.plan_wave()
+	assert_float(walls.wave_weights[4]).is_greater(guns.wave_weights[4])
+	assert_float(guns.wave_weights[2]).is_greater(walls.wave_weights[2])
+	assert_str(walls.wave_reason).contains("walls")
+	assert_str(guns.wave_reason).contains("guns")
+	var total := 0.0
+	for w: float in guns.wave_weights:
+		total += w
+	assert_float(total).is_equal_approx(1.0, 0.0001)

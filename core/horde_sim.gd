@@ -60,7 +60,7 @@ const REPATH_SECONDS := 1.5
 # danger, and how easily they scare. Raiders share one flow field per
 # (break group, caution band), re-planned all night as the danger map changes.
 const CAUTION_BANDS := [-5, -2, 2, 5]      # band edges: reckless, steady, careful
-const BAND_DANGER_WEIGHT := [0.5, 4.0, 12.0]
+const BAND_DANGER_WEIGHT := [0.2, 1.5, 4.0]
 const CAUTION_FEAR := 0.08                 # fear multiplier per caution point
 const DANGER_PER_DEATH := 2.5
 const DANGER_PER_SHOT := 0.15              # cells a shooter fires into get warier
@@ -103,7 +103,7 @@ const LURE_RANGE := 2.5
 # Impatience: a raider loses a point of caution on average every this many
 # seconds it spends on the map, so careful ones don't dither forever between
 # routes; they grow bolder the longer the night drags on.
-const IMPATIENCE_SECONDS := 12.0
+const IMPATIENCE_SECONDS := 6.0
 # Upgrades bought by day, for everything of that kind, old and new.
 # Each has a price per level and up to `max` levels.
 const UPGRADES := {
@@ -138,9 +138,9 @@ const GUNNER_RATE := 1.6
 # Massing: a warband stops at a staging point just outside the reach of your
 # defences until enough of it has gathered, then charges all at once.
 const STAGE_MARGIN := 4.0       # tiles outside the defences' reach
-const RUSH_SIZE := 40           # gathered aliens that trigger a charge
-const RUSH_SHARE := 0.3         # ...or this share of the warband's night
-const RUSH_WAIT := 14.0         # seconds without newcomers before charging anyway
+const RUSH_SIZE := 25           # gathered aliens that trigger a charge
+const RUSH_SHARE := 0.15        # ...or this share of the warband's night
+const RUSH_WAIT := 8.0          # seconds after the first arrives before charging anyway
 # Exploit: spawning shifts toward the warbands that are losing fewest.
 const SHIFT_EVERY := 6.0
 # Sabotage: spitters pick targets: generators first, then lights, manned
@@ -1063,7 +1063,6 @@ func _step(from: int, to: int, dt: float) -> void:
 				if holding[i] == 0:
 					holding[i] = 1
 					bands[group[i]]["gathered"] = int(bands[group[i]]["gathered"]) + 1
-					bands[group[i]]["wait"] = 0.0
 				speed *= 0.15   # milling about
 				dir = Vector2.from_angle(_rng.randf() * TAU)
 		# Spitters walk up to a generator in range to snipe it.

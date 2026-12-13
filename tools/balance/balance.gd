@@ -14,6 +14,8 @@ extends SceneTree
 const DT := 1.0 / 60.0
 const MAX_NIGHT_SECONDS := 600.0
 
+var _trace := false
+
 
 func _initialize() -> void:
 	var args := {"bots": "none,naive,funnel,mixed", "nights": "8", "seeds": "2"}
@@ -22,6 +24,7 @@ func _initialize() -> void:
 		if kv.size() == 2:
 			args[kv[0]] = kv[1]
 	var nights := int(args["nights"])
+	_trace = args.get("trace", "0") == "1"
 	for bot: String in String(args["bots"]).split(","):
 		for seed: int in range(int(args["seeds"])):
 			_campaign(bot, seed, nights)
@@ -45,9 +48,25 @@ func _campaign(bot: String, seed: int, nights: int) -> void:
 		var r0 := sim.routs
 		sim._start_night()
 		var t := 0.0
+		var frame := 0
 		while sim.phase == "night" and t < MAX_NIGHT_SECONDS:
 			sim._night_frame(DT)
 			t += DT
+			frame += 1
+			if _trace and frame % 1800 == 0:
+				var ring := 0
+				var hold := 0
+				var md := 0.0
+				var cau := 0.0
+				for i: int in range(sim.n):
+					var d: int = sim.dist[sim.grid.index_of(Vector2i(sim.pos[i].round()))]
+					md += d
+					cau += sim.caution[i]
+					if d >= 6 and d <= 22:
+						ring += 1
+					if sim.holding[i] == 1:
+						hold += 1
+				print("     t %3d  on map %4d  to spawn %4d  near the base %4d  holding %3d  mean dist %.1f  mean caution %.1f" % [int(t), sim.n, sim.to_spawn, ring, hold, md / maxf(1, sim.n), cau / maxf(1, sim.n)])
 		if sim.phase == "night":
 			var fl := 0
 			var sc := 0

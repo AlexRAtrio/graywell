@@ -74,6 +74,7 @@ var _zoom_index := 2
 var _dragging := false
 var _rng := RandomNumberGenerator.new()
 var _keeper_path: Array[Vector2i] = []
+var _flash := 0.0
 
 
 func _ready() -> void:
@@ -379,6 +380,39 @@ func _scare(at: Vector2, radius: float) -> void:
 					shock[b] += 3.0
 
 
+# --- Building ------------------------------------------------------------------
+
+## Shift-click: put down or take away a wall. The flow field is rebuilt at
+## once, so the whole horde reroutes around it. Sealing the beacon off is
+## refused, as in the design (later: raiders attack walls instead).
+func _toggle_wall(c: Vector2i) -> void:
+	if not grid.in_bounds(c) or TileGrid.distance(c, map.beacon) <= 1:
+		return
+	var t := grid.get_terrain(c)
+	if t == TileGrid.Terrain.WALL and map.built.has(c):
+		grid.set_terrain(c, TileGrid.Terrain.OPEN)
+		map.built.erase(c)
+	elif t == TileGrid.Terrain.OPEN:
+		grid.set_terrain(c, TileGrid.Terrain.WALL)
+		if not _edges_reach_beacon():
+			grid.set_terrain(c, TileGrid.Terrain.OPEN)
+			_flash = 0.4
+			return
+		map.built[c] = true
+	else:
+		return
+	_build_flow()
+	map.queue_redraw()
+
+
+func _edges_reach_beacon() -> bool:
+	var seen := grid.reachable(map.beacon, 100000)
+	for c: Vector2i in seen:
+		if grid.is_edge(c):
+			return true
+	return false
+
+
 # --- Keeper --------------------------------------------------------------------
 
 func _move_keeper(delta: float) -> void:
@@ -426,7 +460,7 @@ func _process(delta: float) -> void:
 	var scared := 0
 	for f: int in fear:
 		scared += f
-	_hud.text = "RTS spike   %d raiders   %d panicking   kills %d   routs %d   beacon %d   %d FPS   sim %.1f ms   draw %.1f ms\n+/- horde size   right-click: move keeper   left-click: scare   Space: pause   WASD / middle-drag: pan   wheel: zoom   R: reset" % [
+	_hud.text = "RTS spike   %d raiders   %d panicking   kills %d   routs %d   beacon %d   %d FPS   sim %.1f ms   draw %.1f ms\n+/- horde size   right-click: move keeper   shift-click: wall   left-click: scare   Space: pause   WASD / middle-drag: pan   wheel: zoom   R: reset" % [
 		pos.size(), scared, kills, routs, beacon_hp, Engine.get_frames_per_second(), _sim_ms, _draw_ms]
 
 
@@ -456,6 +490,10 @@ func _upload() -> void:
 
 
 func _draw_fx() -> void:
+	if _flash > 0.0:
+		_flash -= get_process_delta_time()
+		var r := Rect2(camera.position - Vector2(320, 180) / camera.zoom, Vector2(640, 360) / camera.zoom)
+		_fx.draw_rect(r, Color(1, 0.2, 0.1, _flash * 0.4))
 	var bp := Vector2(map.beacon) * TILE + Vector2(8, 5)
 	var blink := 0.5 + 0.5 * sin(map.time * 3.0)
 	_fx.draw_circle(bp, 3.0, Color("#ffd23a", 0.6 + 0.4 * blink))
@@ -485,7 +523,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	var button := event as InputEventMouseButton
 	if button != null:
 		var at := get_global_mouse_position() / TILE - Vector2(0.5, 0.5)
-		if button.pressed and button.button_index == MOUSE_BUTTON_LEFT:
+		if button.pressed and button.button_index == MOUSE_BUTTON_LEFT and button.shift_pressed:
+			_toggle_wall(Vector2i(at.round()))
+		elif button.pressed and button.button_index == MOUSE_BUTTON_LEFT:
 			_scare(at, 2.5)
 		elif button.pressed and button.button_index == MOUSE_BUTTON_RIGHT:
 			var from := Vector2i(Vector2(keeper["pos"]).round())

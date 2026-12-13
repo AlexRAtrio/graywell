@@ -20,7 +20,7 @@ static func decide(config: GameConfig, state: GameState, raider: RaiderState) ->
 
 	var believed_keeper := Belief.keeper_cell(raider)
 	var goal := _goal_cell(state, raider, believed_keeper)
-	var flee_from := believed_keeper if believed_keeper != HexGrid.NO_CELL else state.beacon_cell
+	var flee_from := believed_keeper if believed_keeper != TileGrid.NO_CELL else state.beacon_cell
 	var beacon_bonus := config.num("utility.on_beacon_bonus", 5)
 	# Staying put wins ties, so raiders don't shuffle between equal hexes.
 	var hold_bonus := config.num("utility.hold_bonus", 0.2)
@@ -30,11 +30,11 @@ static func decide(config: GameConfig, state: GameState, raider: RaiderState) ->
 	var reach := grid.reachable(raider.cell, raider.move_range, blocked)
 	for cell: Vector2i in reach.keys():
 		var value := Rules.position_value(config, grid, raider, cell)
-		var utility := -float(HexGrid.distance(cell, goal))
+		var utility := -float(TileGrid.distance(cell, goal))
 		if cell == state.beacon_cell and raider.goes_for == "beacon":
 			utility += beacon_bonus
 		if record.panicking:
-			utility = float(HexGrid.distance(cell, flee_from))
+			utility = float(TileGrid.distance(cell, flee_from))
 		var holding: bool = cell == raider.cell
 		if holding and not record.panicking:
 			utility += hold_bonus
@@ -50,7 +50,7 @@ static func decide(config: GameConfig, state: GameState, raider: RaiderState) ->
 	# Shoot the keeper.
 	if (raider.ammo > 0 and state.tick >= raider.fire_ready_tick
 			and Belief.sees_keeper(config, state, raider)
-			and HexGrid.distance(raider.cell, state.keeper_cell) <= raider.weapon_range):
+			and TileGrid.distance(raider.cell, state.keeper_cell) <= raider.weapon_range):
 		var p := Rules.hit_chance(config, grid, raider.cell, state.keeper_cell, raider.accuracy, true)
 		var shoot_utility := (config.num("utility.shoot_base", 20)
 			+ config.num("utility.shoot_per_hit_chance", 100) * p)
@@ -70,7 +70,7 @@ static func decide(config: GameConfig, state: GameState, raider: RaiderState) ->
 			reload_delta += config.num("action_deltas.reload_visible", -2)
 		var reload_utility := config.num("utility.reload_empty", 50)
 		if raider.ammo > 0:
-			reload_utility = (-float(HexGrid.distance(raider.cell, goal))
+			reload_utility = (-float(TileGrid.distance(raider.cell, goal))
 				- config.num("utility.reload_not_empty_penalty", 0.5))
 		record.candidates.append({
 			"kind": "reload", "cell": raider.cell, "delta": reload_delta,
@@ -89,7 +89,7 @@ static func decide(config: GameConfig, state: GameState, raider: RaiderState) ->
 
 
 static func _goal_cell(state: GameState, raider: RaiderState, believed_keeper: Vector2i) -> Vector2i:
-	if raider.goes_for == "keeper" and believed_keeper != HexGrid.NO_CELL:
+	if raider.goes_for == "keeper" and believed_keeper != TileGrid.NO_CELL:
 		return believed_keeper
 	return state.beacon_cell
 

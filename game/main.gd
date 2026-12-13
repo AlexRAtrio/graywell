@@ -360,20 +360,20 @@ func _refresh_message() -> void:
 		_:
 			text = (_log[0] if not _log.is_empty() else "") + "  Press N for a new game."
 	var hovered := _board.hovered
-	if hovered != HexGrid.NO_CELL:
+	if hovered != TileGrid.NO_CELL:
 		text = "[%d,%d] %s   " % [hovered.x, hovered.y, _terrain_name(state.grid.get_terrain(hovered))] + text
 	_message.text = text
 
 
 static func _terrain_name(terrain: int) -> String:
 	match terrain:
-		HexGrid.Terrain.ROCK:
+		TileGrid.Terrain.ROCK:
 			return "rock"
-		HexGrid.Terrain.RUINS:
+		TileGrid.Terrain.RUINS:
 			return "ruins"
-		HexGrid.Terrain.SANDBAGS:
+		TileGrid.Terrain.SANDBAGS:
 			return "sandbags"
-		HexGrid.Terrain.BEACON:
+		TileGrid.Terrain.BEACON:
 			return "beacon"
 	return "open"
 

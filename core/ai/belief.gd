@@ -37,4 +37,4 @@ static func sees_keeper(config: GameConfig, state: GameState, raider: RaiderStat
 static func keeper_cell(raider: RaiderState) -> Vector2i:
 	if raider.known_threats.has(GameState.KEEPER_ID):
 		return raider.known_threats[GameState.KEEPER_ID]["cell"]
-	return HexGrid.NO_CELL
+	return TileGrid.NO_CELL

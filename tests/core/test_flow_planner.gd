@@ -81,3 +81,32 @@ func test_flee_field_leads_to_the_nearest_edge() -> void:
 	var route := p.trace(p.flee, Vector2i(10, 2))
 	assert_bool(p.grid.is_edge(route[-1])).is_true()
 	assert_int(route.size()).is_less_equal(4)
+
+
+func test_a_guessed_threat_area_makes_careful_raiders_go_round_it() -> void:
+	var grid := TileGrid.new(31, 21)
+	var p := FlowPlanner.new(grid, Vector2i(28, 10))
+	# The horde suspects a gun covering the middle of the straight line.
+	p.add_threat_area(Vector2(15, 10), 4.0, 1.5)
+	assert_float(p.danger[grid.index_of(Vector2i(15, 10))]).is_equal_approx(1.5, 0.001)
+	assert_float(p.danger[grid.index_of(Vector2i(15, 15))]).is_equal(0.0)
+	var careful := p.trace(p.plan(1.0, 12.0), Vector2i(2, 10))
+	assert_array(careful).not_contains([Vector2i(15, 10)])
+	assert_that(careful[-1]).is_equal(Vector2i(28, 10))
+
+
+func test_survivors_pass_on_what_they_saw_to_the_next_night() -> void:
+	var grid := TileGrid.new(31, 21)
+	var p := FlowPlanner.new(grid, Vector2i(28, 10))
+	var c := grid.index_of(Vector2i(15, 10))
+	p.add_threat_area(Vector2(15, 10), 4.0, 2.0)
+	p.decay_danger(0.0)   # tonight's fear is gone by dawn...
+	assert_float(p.danger[c]).is_equal(0.0)
+	p.remember(0.5)       # ...but the survivors talk
+	assert_float(p.known[c]).is_equal_approx(1.0, 0.001)
+	p.clear_danger()
+	var route := p.trace(p.plan(1.0, 12.0), Vector2i(2, 10))
+	assert_array(route).not_contains([Vector2i(15, 10)])
+	# No survivors next night: old knowledge halves.
+	p.remember(0.0)
+	assert_float(p.known[c]).is_equal_approx(0.5, 0.001)

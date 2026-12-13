@@ -43,7 +43,7 @@ func set_state(new_state: GameState, new_level: Level) -> void:
 
 
 func _load_art() -> void:
-	for key: String in ["snow", "road", "ice", "wall", "rock", "pine", "ruins", "crates",
+	for key: String in ["snow", "snow2", "road", "ice", "wall", "rock", "pine", "ruins", "crates",
 			"sandbags", "beacon", "keeper", "grunt", "berserker", "sniper"]:
 		var path := ART_DIR + key + ".png"
 		if ResourceLoader.exists(path):
@@ -219,7 +219,7 @@ func _object_key(cell: Vector2i) -> String:
 
 
 func _draw_ground(cell: Vector2i) -> void:
-	var key := "snow"
+	var key := "snow2" if _art.has("snow2") and hash(cell) % 3 == 0 else "snow"
 	match level.symbol(cell):
 		",":
 			key = "road"
@@ -237,7 +237,10 @@ func _draw_ground(cell: Vector2i) -> void:
 func _draw_object(key: String, cell: Vector2i) -> void:
 	var c := cell_center(cell)
 	if _art.has(key):
-		_draw_sprite(key, c)
+		# Object sprites carry their outline one row below the floor diamond.
+		_draw_sprite(key, c + Vector2(0, 1))
+		if key == "beacon":
+			_draw_beacon_status(c + Vector2(0, -55))
 		return
 	match key:
 		"wall":
@@ -265,12 +268,18 @@ func _draw_object(key: String, cell: Vector2i) -> void:
 			draw_rect(Rect2(c + Vector2(-1.5, -36), Vector2(3, 32)), Color("#4f9a92"))
 			draw_line(c + Vector2(-6, -8), c + Vector2(0, -30), Color("#4f9a92"), 1.0)
 			draw_line(c + Vector2(6, -8), c + Vector2(0, -30), Color("#4f9a92"), 1.0)
-			var blink := 0.5 + 0.5 * sin(time * 3.0)
-			draw_circle(c + Vector2(0, -38), 3.0, Color("#ffd23a", 0.6 + 0.4 * blink))
-			draw_circle(c + Vector2(0, -38), 7.0, Color("#ffd23a", 0.15 * blink))
-			var hp := 0.0 if state.beacon_max_hp <= 0 else float(state.beacon_hp) / state.beacon_max_hp
-			draw_rect(Rect2(c + Vector2(-8, 4), Vector2(16, 2)), Color(0, 0, 0, 0.6))
-			draw_rect(Rect2(c + Vector2(-8, 4), Vector2(16 * hp, 2)), Color("#ffd23a"))
+			_draw_beacon_status(c + Vector2(0, -38))
+
+
+## The beacon's blinking lamp at `lamp`, and its HP bar under the tile.
+func _draw_beacon_status(lamp: Vector2) -> void:
+	var blink := 0.5 + 0.5 * sin(time * 3.0)
+	draw_circle(lamp, 2.0, Color("#ffd23a", 0.5 + 0.5 * blink))
+	draw_circle(lamp, 7.0, Color("#ffd23a", 0.15 * blink))
+	var base := lamp + Vector2(0, 55.0 if _art.has("beacon") else 38.0)
+	var hp := 0.0 if state.beacon_max_hp <= 0 else float(state.beacon_hp) / state.beacon_max_hp
+	draw_rect(Rect2(base + Vector2(-8, 6), Vector2(16, 2)), Color(0, 0, 0, 0.6))
+	draw_rect(Rect2(base + Vector2(-8, 6), Vector2(16 * hp, 2)), Color("#ffd23a"))
 
 
 ## An isometric box on a tile: `scale` shrinks its footprint.
@@ -288,9 +297,14 @@ func _draw_block(c: Vector2, height: float, left: Color, right: Color, top: Colo
 
 
 func _draw_unit(pos: Vector2, color: Color, key: String, alpha: float) -> void:
-	if _art.has(key) and alpha >= 1.0:
+	if _art.has(key):
+		draw_set_transform(pos + Vector2(0, 1), 0.0, Vector2(1, 0.5))
+		draw_circle(Vector2.ZERO, 6.0, Color(0, 0, 0, 0.35 * alpha))
+		draw_set_transform(Vector2.ZERO)
 		# Unit sprites stand on the tile centre, not its south corner.
-		_draw_sprite(key, pos + Vector2(0, -TILE_H / 2.0 + 2.0))
+		var tex: Texture2D = _art[key]
+		var at := pos + Vector2(-tex.get_width() / 2.0, 2.0 - tex.get_height())
+		draw_texture(tex, at, Color(1, 1, 1, alpha))
 		return
 	draw_set_transform(pos + Vector2(0, 0), 0.0, Vector2(1, 0.5))
 	draw_circle(Vector2.ZERO, 6.0, Color(0, 0, 0, 0.4 * alpha))

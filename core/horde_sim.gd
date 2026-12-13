@@ -134,6 +134,18 @@ const SURVIVORS_PER_DAY := 1
 # Crew who aren't manning a gun repair at night: REPAIR_RATE HP/s each, to the
 # most damaged building.
 const GUNNER_RATE := 1.6
+# The hive: coordinated behaviour per warband (one per spawn point).
+# Massing: a warband stops at a staging point just outside the reach of your
+# defences until enough of it has gathered, then charges all at once.
+const STAGE_MARGIN := 4.0       # tiles outside the defences' reach
+const RUSH_SIZE := 40           # gathered aliens that trigger a charge
+const RUSH_SHARE := 0.3         # ...or this share of the warband's night
+const RUSH_WAIT := 14.0         # seconds without newcomers before charging anyway
+# Exploit: spawning shifts toward the warbands that are losing fewest.
+const SHIFT_EVERY := 6.0
+# Sabotage: spitters pick targets: generators first, then lights, manned
+# guns, guns, catapults; they walk up to a generator within SABOTAGE_RANGE.
+const SABOTAGE_RANGE := 12.0
 const REPAIR_RATE := 2.0
 const KNOCKBACK := 0.35         # tiles a non-lethal hit shoves a raider                  # one field re-planned every this many frames
 const BEACON_HP := 100
@@ -269,6 +281,18 @@ var deaths: Array = []
 var events: Array = []
 ## Per raider: seconds left of a white hit flash (the game counts it down).
 var flash := PackedFloat32Array()
+## Per alien: its warband (spawn point index) and 1 while waiting at the
+## warband's staging point (2 once it has charged).
+var group := PackedByteArray()
+var holding := PackedByteArray()
+## Per warband: {stage (dist value to wait at, -1 none), cell, gathered,
+## wait, spawned, lost, weight}.
+var bands: Array[Dictionary] = []
+var _shift_t := 0.0
+var _generators: Array[Vector2i] = []
+## The defence the swarm remembers best from earlier nights: spitters go for
+## it first, and the preview names it. (-1, -1): none.
+var marked := Vector2i(-1, -1)
 ## Set when a structure is built or removed: the map needs a redraw.
 var structures_changed := false
 
@@ -370,6 +394,10 @@ func power_use() -> int:
 ## Who gets power: lights and MGs nearest the beacon first.
 func _recompute_power() -> void:
 	powered.clear()
+	_generators.clear()
+	for c: Vector2i in structures:
+		if structures[c]["kind"] == "generator":
+			_generators.append(c)
 	var users: Array[Vector2i] = []
 	for c: Vector2i in structures:
 		if POWER_USE.has(structures[c]["kind"]):
@@ -500,6 +528,12 @@ func plan_wave() -> void:
 				wave_reason = "They know about your lights: more overseers to steady them."
 			if _intel_share < 0.2:
 				wave_reason += " (Few got back last night, so it's mostly a guess.)"
+	if planner != null and night >= 2:
+		_pick_marked()
+		if marked.x >= 0:
+			var what: String = structures[marked]["kind"]
+			what = {"turret": "gun", "mg": "MG nest"}.get(what, what)
+			wave_reason += (" " if wave_reason != "" else "") + "They remember the %s to the %s and will go for it." % [what, _side(marked)]
 	var sum := 0.0
 	for w: float in wave_weights:
 		sum += w
@@ -520,7 +554,7 @@ func _corpse(at: Vector2, push_dir: Vector2, t: int, blast: float = 1.0) -> void
 
 
 func _alloc() -> void:
-	for arr_name: String in ["pos", "prev", "courage", "bucket_of", "kind", "hp", "fleeing", "flee_t", "born", "stepped_at", "caution", "boss", "scout", "nerve", "fury", "pace", "flash"]:
+	for arr_name: String in ["pos", "prev", "courage", "bucket_of", "kind", "hp", "fleeing", "flee_t", "born", "stepped_at", "caution", "boss", "scout", "nerve", "fury", "pace", "flash", "group", "holding"]:
 		var arr: Variant = get(arr_name)
 		arr.resize(CAPACITY)
 		set(arr_name, arr)
@@ -759,6 +793,7 @@ func _start_night() -> void:
 	warlord_at = Vector2(-999, -999)
 	planner.clear_danger()
 	to_spawn = roundi(WAVE_SIZE[night - 1] * (1.0 + NOISE_PER_CACHE * noise))
+	_setup_bands()
 	_spawn_acc = 0.0
 	scare_cooldown = 0.0
 	for k: String in cooldowns:
@@ -811,7 +846,7 @@ func _spawn_tick(delta: float) -> void:
 	while _spawn_acc >= 1.0 and to_spawn > 0 and n < CAPACITY:
 		_spawn_acc -= 1.0
 		to_spawn -= 1
-		var sp: Vector2i = spawn_points[_rng.randi() % spawn_points.size()]
+		var sp: Vector2i = spawn_points[_pick_band()]
 		var at := Vector2(sp) + Vector2(_rng.randf_range(-0.8, 0.8), _rng.randf_range(-0.8, 0.8))
 		at = at.clamp(Vector2.ZERO, Vector2(MAP_W - 1, MAP_H - 1))
 		if not _open(at):
@@ -861,6 +896,10 @@ func _add_raider(at: Vector2) -> void:
 	if spi >= 0 and spi < _temper.size():
 		tmp = _temper[spi]
 	caution[i] = clampi(5 + tmp + _rng.randi_range(-3, 3) + _rng.randi_range(-2, 2), 0, 10)
+	group[i] = maxi(spi, 0)
+	holding[i] = 0
+	if group[i] < bands.size():
+		bands[group[i]]["spawned"] = int(bands[group[i]]["spawned"]) + 1
 	pace[i] = _rng.randf_range(PACE_MIN, PACE_MAX)
 	fleeing[i] = 0
 	boss[i] = 0
@@ -881,6 +920,8 @@ func _add_raider(at: Vector2) -> void:
 
 ## Removes raider i by moving the last live raider into its row.
 func _remove_raider(i: int) -> void:
+	if holding[i] == 1 and group[i] < bands.size():
+		bands[group[i]]["gathered"] = int(bands[group[i]]["gathered"]) - 1
 	dens[bucket_of[i]] -= 1
 	if fleeing[i]:
 		fear[bucket_of[i]] -= 1
@@ -899,6 +940,8 @@ func _remove_raider(i: int) -> void:
 		fury[i] = fury[n]
 		pace[i] = pace[n]
 		flash[i] = flash[n]
+		group[i] = group[n]
+		holding[i] = holding[n]
 		flee_t[i] = flee_t[n]
 		born[i] = born[n]
 		stepped_at[i] = stepped_at[n]
@@ -1010,8 +1053,30 @@ func _step(from: int, to: int, dt: float) -> void:
 				dir = flee_field[cx + cy * w]
 			else:
 				_scout_look(p)
-				if dist[cx + cy * w] >= 0 and dist[cx + cy * w] <= SCOUT_TURN_BACK:
+				if (dist[cx + cy * w] >= 0 and dist[cx + cy * w] <= SCOUT_TURN_BACK) or _night_time - born[i] > 45.0:
 					scout[i] = 2
+		# Massing: wait at the warband's staging point until it charges.
+		if holding[i] != 2 and not fleeing[i] and scout[i] == 0 and fury[i] <= 0.0 and boss[i] == 0 and group[i] < bands.size():
+			var st_d: int = bands[group[i]]["stage"]
+			var here := dist[cx + cy * w]
+			if st_d >= 0 and here >= 0 and here <= st_d:
+				if holding[i] == 0:
+					holding[i] = 1
+					bands[group[i]]["gathered"] = int(bands[group[i]]["gathered"]) + 1
+					bands[group[i]]["wait"] = 0.0
+				speed *= 0.15   # milling about
+				dir = Vector2.from_angle(_rng.randf() * TAU)
+		# Spitters walk up to a generator in range to snipe it.
+		if t == 2 and not fleeing[i] and holding[i] != 1:
+			for gc: Vector2i in _generators:
+				var gd := p.distance_to(Vector2(gc))
+				if gd < SABOTAGE_RANGE and gd > SNIPER_RANGE - 0.5 and _night_time - born[i] < 60.0:
+					var to_gen := (Vector2(gc) - p).normalized()
+					# Only straight at it when the way is open; a cliff in
+					# between means following the route round instead.
+					if _open(p + to_gen * 0.7) and _open(p + to_gen * 1.5):
+						dir = to_gen
+					break
 		# Raiders close to the keeper go for them instead of the beacon.
 		if not fleeing[i] and keeper_down <= 0.0 and p.distance_squared_to(kp) < 4.0:
 			dir = (kp - p).normalized()
@@ -1103,6 +1168,8 @@ func _shoot(s: Dictionary, delta: float, color: Color) -> void:
 
 func _kill(i: int, push_dir: Vector2 = Vector2.ZERO, blast: float = 1.0) -> void:
 	kills += 1
+	if group[i] < bands.size():
+		bands[group[i]]["lost"] = int(bands[group[i]]["lost"]) + 1
 	scrap += TYPE_SCRAP[kind[i]]
 	if boss[i]:
 		scrap += WARLORD_SCRAP
@@ -1199,12 +1266,20 @@ func _type_actions(i: int, t: int, b: int) -> void:
 	if t == 2:
 		if _rng.randf() < SNIPER_CHANCE:
 			var p := pos[i]
-			for list: Array in [turrets, catapults]:
-				for st: Dictionary in list:
-					if p.distance_to(st["pos"]) <= SNIPER_RANGE and structures.has(st["cell"]):
-						_tracers.append({"a": p, "b": st["pos"], "t": 0.1, "color": Color("#ff5a3a")})
-						_damage_structure(st["cell"], SNIPER_DAMAGE)
-						return
+			var best := Vector2i(-1, -1)
+			var best_rank := 99
+			for c: Vector2i in structures:
+				var rank := -1 if c == marked else _sabotage_rank(c)
+				if rank < best_rank and p.distance_to(Vector2(c)) <= SNIPER_RANGE:
+					best_rank = rank
+					best = c
+			if best.x >= 0:
+				_tracers.append({"a": p, "b": Vector2(best), "t": 0.1, "color": Color("#c8e03a")})
+				var kind_hit: String = structures[best]["kind"]
+				_damage_structure(best, SNIPER_DAMAGE)
+				if kind_hit == "generator" and not structures.has(best):
+					messages.append("Spitters took out a generator! The lights are failing.")
+				return
 	elif t == 3:
 		for dy: int in [-2, -1, 0, 1, 2]:
 			for dx: int in [-2, -1, 0, 1, 2]:
@@ -1214,6 +1289,159 @@ func _type_actions(i: int, t: int, b: int) -> void:
 
 
 ## A scout notes every defence within sight, once per night, for everyone.
+## Spitters' target order: 0 generator, 1 light, 2 manned gun, 3 gun or MG,
+## 4 catapult; walls and the rest are not worth the acid (99).
+func _sabotage_rank(c: Vector2i) -> int:
+	match structures[c]["kind"]:
+		"generator":
+			return 0
+		"light":
+			return 1
+		"turret", "mg":
+			return 2 if manned.has(c) else 3
+		"catapult":
+			return 4
+	return 99
+
+
+## The known defence that worries the swarm most: the gun, catapult or light
+## whose cell the survivors' reports mark as most dangerous.
+func _pick_marked() -> void:
+	marked = Vector2i(-1, -1)
+	var best := 1.5
+	for c: Vector2i in structures:
+		if _sabotage_rank(c) >= 99:
+			continue
+		var k: float = planner.known[grid.index_of(c)]
+		if structures[c]["kind"] == "catapult":
+			k *= 1.5
+		if k > best:
+			best = k
+			marked = c
+
+
+## Tonight's warbands: where each will stage before charging.
+func _setup_bands() -> void:
+	bands.clear()
+	_shift_t = 0.0
+	for k: int in range(spawn_points.size()):
+		bands.append({"stage": -1, "cell": Vector2i(-1, -1), "gathered": 0, "wait": 0.0, "spawned": 0, "lost": 0, "weight": 1.0})
+	# Night 1 the swarm is still feeling you out: no massing yet.
+	if night >= 2:
+		_place_stages()
+	# A feint: from night 2, one warband (smaller) attacks at once, to draw your
+	# fire and your keeper, while the others mass for the real charge.
+	if night >= 2 and bands.size() >= 2:
+		var f := _rng.randi() % bands.size()
+		bands[f]["stage"] = -1
+		bands[f]["weight"] = 0.6
+		bands[f]["feint"] = true
+
+
+## Follows each warband's route from its spawn point and puts the staging
+## point STAGE_MARGIN tiles before the first defence could reach it.
+func _place_stages() -> void:
+	var reach: Array = []
+	for st: Dictionary in turrets:
+		reach.append([Vector2(st["pos"]), float(st["range"]) + STAGE_MARGIN])
+	for st: Dictionary in catapults:
+		reach.append([Vector2(st["pos"]), 6.0 + STAGE_MARGIN])
+	for c: Vector2i in lights:
+		reach.append([Vector2(c), float(BUILD["light"]["radius"]) + STAGE_MARGIN])
+	for k: int in range(bands.size()):
+		var cell := spawn_points[k]
+		var stage := -1
+		var at := Vector2i(-1, -1)
+		for _s: int in range(400):
+			var hit := false
+			for r: Array in reach:
+				if Vector2(cell).distance_to(r[0]) <= float(r[1]):
+					hit = true
+					break
+			if hit:
+				stage = dist[grid.index_of(cell)]
+				at = cell
+				break
+			var d: Vector2 = flows[_field_of(0, 5)][grid.index_of(cell)]
+			if d == Vector2.ZERO:
+				break
+			cell += Vector2i(d.round())
+		# Don't stage right at the spawn or on top of the beacon.
+		if stage >= 0 and (TileGrid.distance(at, spawn_points[k]) < 6 or stage < 6):
+			stage = -1
+		bands[k]["stage"] = stage
+		bands[k]["cell"] = at
+
+
+## Every frame at night: charge when enough have gathered, or when the
+## stragglers stop coming; shift spawning toward the warbands losing fewest.
+func _update_bands(delta: float) -> void:
+	var wave := float(WAVE_SIZE[night - 1]) / maxf(1.0, float(bands.size()))
+	for k: int in range(bands.size()):
+		var band: Dictionary = bands[k]
+		var g := int(band["gathered"])
+		if g <= 0:
+			band["wait"] = 0.0
+			continue
+		band["wait"] = float(band["wait"]) + delta
+		if g >= RUSH_SIZE or g >= wave * RUSH_SHARE or float(band["wait"]) > RUSH_WAIT:
+			_charge(k)
+	_shift_t += delta
+	if _shift_t >= SHIFT_EVERY and bands.size() > 1:
+		_shift_t = 0.0
+		var best := -1
+		var best_rate := 1e9
+		for k: int in range(bands.size()):
+			var sp := float(bands[k]["spawned"])
+			if sp < 20.0:
+				continue
+			var rate := float(bands[k]["lost"]) / sp
+			bands[k]["weight"] = clampf(1.5 - rate * 2.0, 0.25, 1.5)
+			if rate < best_rate:
+				best_rate = rate
+				best = k
+		if best >= 0 and float(bands[best]["weight"]) >= 1.3 and not bool(bands[best].get("told", false)):
+			bands[best]["told"] = true
+			messages.append("The swarm is shifting %s, where it's losing fewest." % _side(spawn_points[best]))
+
+
+func _charge(k: int) -> void:
+	var count := 0
+	for i: int in range(n):
+		if group[i] == k and holding[i] == 1:
+			holding[i] = 2
+			courage[i] = maxf(courage[i], 0.9)
+			count += 1
+	bands[k]["gathered"] = 0
+	bands[k]["wait"] = 0.0
+	if count >= 15:
+		events.append(["roar", Vector2(bands[k]["cell"])])
+		messages.append("A pack of %d is charging from the %s!" % [count, _side(spawn_points[k])])
+
+
+func _pick_band() -> int:
+	if bands.size() != spawn_points.size():
+		return _rng.randi() % spawn_points.size()
+	var total := 0.0
+	for b: Dictionary in bands:
+		total += float(b["weight"])
+	var r := _rng.randf() * total
+	for k: int in range(bands.size()):
+		r -= float(bands[k]["weight"])
+		if r <= 0.0:
+			return k
+	return bands.size() - 1
+
+
+func _side(c: Vector2i) -> String:
+	var d := Vector2(c - beacon)
+	if absf(d.x) > absf(d.y) * 1.3:
+		return "east" if d.x > 0 else "west"
+	if absf(d.y) > absf(d.x) * 1.3:
+		return "south" if d.y > 0 else "north"
+	return ("south" if d.y > 0 else "north") + ("east" if d.x > 0 else "west")
+
+
 func _scout_look(p: Vector2) -> void:
 	for list: Array in [turrets, catapults]:
 		for st: Dictionary in list:
@@ -1417,6 +1645,7 @@ func _night_frame(delta: float) -> void:
 		if is_powered(s["cell"]):
 			_shoot(s, delta * (GUNNER_RATE if manned.has(s["cell"]) else 1.0), Color("#ffe27a"))
 	_crew_repair(delta)
+	_update_bands(delta)
 	_update_keeper(delta)
 	if keeper_down <= 0.0:
 		_shoot(keeper, delta, Color("#9fd0ff"))

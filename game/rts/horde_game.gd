@@ -437,6 +437,23 @@ func _draw_fx() -> void:
 		if sim.manned.has(c):
 			_fx.draw_circle(gp + Vector2(6, 6), 3.0, INK)
 			_fx.draw_circle(gp + Vector2(6, 6), 2.0, Color("#5aa0e0"))
+	# The defence the swarm remembers and is coming for: a red reticle.
+	if sim.structures.has(sim.marked):
+		var mk := Vector2(sim.marked) * TILE + Vector2(8, 8)
+		var spin := map.time * 1.5
+		for q: int in range(4):
+			var ang := spin + q * PI / 2.0
+			_fx.draw_line(mk + Vector2.from_angle(ang) * 9.0, mk + Vector2.from_angle(ang) * 13.0, Color(1, 0.25, 0.3, 0.85), 1.5)
+		_fx.draw_arc(mk, 11.0, 0.0, TAU, 32, Color(1, 0.25, 0.3, 0.6), 1.0)
+	# Warbands massing before a charge: a pulsing ring and a count.
+	if sim.phase == "night":
+		for band: Dictionary in sim.bands:
+			var g := int(band["gathered"])
+			if g >= 5 and Vector2i(band["cell"]).x >= 0:
+				var mp := Vector2(band["cell"]) * TILE + Vector2(8, 8)
+				var pulse := 0.5 + 0.5 * sin(map.time * 5.0)
+				_fx.draw_arc(mp, (2.5 + pulse * 0.5) * TILE, 0.0, TAU, 40, Color(0.9, 0.3, 0.6, 0.35 + 0.3 * pulse), 1.5)
+				_fx.draw_string(ThemeDB.fallback_font, mp + Vector2(-20, -3.2 * TILE), "massing: %d" % g, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#ff9ad0"))
 	# Caches and stranded survivors, by day and night.
 	for cache: Dictionary in sim.caches:
 		var cp := Vector2(cache["cell"]) * TILE + Vector2(8, 8)

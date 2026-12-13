@@ -33,6 +33,16 @@ const TYPE_ROW := [0, 1, 2, 3]
 const TYPE_WEIGHT := [0.86, 0.07, 0.05, 0.02]
 const TYPE_FEAR := [1.0, 0.4, 1.2, 0.6]
 const TYPE_HP := [1, 3, 1, 2]
+# Break or bypass: a structure counts in a raider's path as a detour of
+# hp * BREAK_COST tiles, scaled by its type's appetite for breaking things.
+# Each type group gets its own flow field. Damage per second when hitting.
+const TYPE_FIELD := [0, 1, 0, 0]
+const FIELD_BREAK_MULT := [1.0, 0.25]
+const TYPE_DPS := [1.0, 4.0, 0.5, 1.0]
+const BREAK_COST := 0.4
+const WALL_HP := 40.0
+const TURRET_HP := 60.0
+const REPATH_SECONDS := 1.5
 
 var map: TopdownMap
 var grid: TileGrid
@@ -49,8 +59,15 @@ var bucket_of := PackedInt32Array()
 var dens := PackedInt32Array()
 var fear := PackedInt32Array()        # panicking raiders per cell
 var shock := PackedFloat32Array()
-var flow := PackedVector2Array()
-var dist := PackedInt32Array()
+var flows: Array[PackedVector2Array] = [PackedVector2Array(), PackedVector2Array()]
+var dist := PackedInt32Array()        # plain steps to the beacon, ignoring structures
+var structures := {}                  # cell -> {kind, hp, max_hp}
+var _repath_timer := 0.0
+var _repath_dirty := false
+## Static neighbour table: 8 slots per cell, -1 where a raider can't step.
+## Building never changes it (structures are breakable, so still steppable).
+var _nbr := PackedInt32Array()
+var _structure_levels := {}           # cell -> HP fifth it had at the last repath
 var spawn_cells: Array[Vector2i] = []
 var _bw := 0
 var _slice := 0
@@ -75,6 +92,7 @@ var _dragging := false
 var _rng := RandomNumberGenerator.new()
 var _keeper_path: Array[Vector2i] = []
 var _flash := 0.0
+var _repath_ms := 0.0
 
 
 func _ready() -> void:
@@ -84,14 +102,17 @@ func _ready() -> void:
 	add_child(map)
 	map.generate(MAP_W, MAP_H, 11)
 	grid = map.grid
-	_build_flow()
+	map.structures = structures
 	_setup_multimesh()
 	_fx = Node2D.new()
 	_fx.draw.connect(_draw_fx)
 	add_child(_fx)
 	var b := Vector2(map.beacon)
-	for off: Vector2 in [Vector2(-3, -3), Vector2(3, -3), Vector2(-3, 3), Vector2(3, 3), Vector2(0, -5), Vector2(0, 5)]:
-		turrets.append({"pos": b + off, "range": 7.0, "rate": 3.0, "cooldown": 0.0, "target": -1, "best": 1e9})
+	for off: Vector2i in [Vector2i(-3, -3), Vector2i(3, -3), Vector2i(-3, 3), Vector2i(3, 3), Vector2i(0, -5), Vector2i(0, 5)]:
+		var c := map.beacon + off
+		turrets.append({"pos": Vector2(c), "cell": c, "range": 7.0, "rate": 3.0, "cooldown": 0.0, "target": -1, "best": 1e9})
+		_add_structure(c, "turret", TURRET_HP)
+	_build_flow()
 	keeper = {"pos": b + Vector2(1, 2), "range": 8.0, "rate": 4.0, "cooldown": 0.0, "target": -1, "best": 1e9}
 	camera = Camera2D.new()
 	add_child(camera)
@@ -138,39 +159,186 @@ void vertex() {
 
 # --- Flow field ----------------------------------------------------------------
 
-func _build_flow() -> void:
+## Steps a raider may take from `cell`: open ground, or a structure it could
+## break. Diagonals may not cut a corner past a block.
+func _steps(cell: Vector2i) -> Array[Vector2i]:
+	var result: Array[Vector2i] = []
+	for dir: Vector2i in TileGrid.DIRS:
+		var next := cell + dir
+		if not _traversable(next):
+			continue
+		if dir.x != 0 and dir.y != 0:
+			if not _traversable(cell + Vector2i(dir.x, 0)) or not _traversable(cell + Vector2i(0, dir.y)):
+				continue
+		result.append(next)
+	return result
+
+
+func _traversable(c: Vector2i) -> bool:
+	return grid.in_bounds(c) and (grid.is_passable(c) or structures.has(c))
+
+
+func _build_neighbours() -> void:
 	var n := grid.cell_count()
-	dist.resize(n)
-	dist.fill(-1)
-	flow.resize(n)
-	var queue: Array[Vector2i] = [map.beacon]
-	dist[grid.index_of(map.beacon)] = 0
-	var head := 0
-	while head < queue.size():
-		var cell := queue[head]
-		head += 1
-		var d := dist[grid.index_of(cell)]
-		for next: Vector2i in grid.steps_from(cell):
-			var i := grid.index_of(next)
-			if dist[i] < 0:
-				dist[i] = d + 1
-				queue.append(next)
-	spawn_cells.clear()
+	_nbr.resize(n * 8)
+	_nbr.fill(-1)
 	for i: int in range(n):
 		var cell := grid.cell_at_index(i)
-		flow[i] = Vector2.ZERO
-		if dist[i] <= 0:
+		if not _traversable(cell):
 			continue
-		var best := cell
-		var best_d := dist[i]
-		for next: Vector2i in grid.steps_from(cell):
-			var nd := dist[grid.index_of(next)]
-			if nd >= 0 and nd < best_d:
-				best_d = nd
-				best = next
-		flow[i] = Vector2(best - cell).normalized()
-		if grid.is_edge(cell):
-			spawn_cells.append(cell)
+		var k := 0
+		for next: Vector2i in _steps(cell):
+			_nbr[i * 8 + k] = grid.index_of(next)
+			k += 1
+
+
+## Rebuilds the flow fields with Dijkstra from the beacon. Open ground costs 1
+## a step; a structure costs its remaining HP as a detour, so a raider walks
+## round a strong wall but breaks a weak one, and brutes break sooner.
+func _build_flow() -> void:
+	var n := grid.cell_count()
+	if _nbr.size() != n * 8:
+		_build_neighbours()
+		# Plain distance (structures ignored) for spawning and turret checks.
+		dist.resize(n)
+		dist.fill(-1)
+		var queue := PackedInt32Array([grid.index_of(map.beacon)])
+		dist[queue[0]] = 0
+		var head := 0
+		while head < queue.size():
+			var i := queue[head]
+			head += 1
+			for k: int in range(8):
+				var j := _nbr[i * 8 + k]
+				if j >= 0 and dist[j] < 0:
+					dist[j] = dist[i] + 1
+					queue.append(j)
+		spawn_cells.clear()
+		for i: int in range(n):
+			var c := grid.cell_at_index(i)
+			if dist[i] > 0 and grid.is_edge(c) and grid.is_passable(c):
+				spawn_cells.append(c)
+	for f: int in range(flows.size()):
+		var enter := PackedFloat32Array()
+		enter.resize(n)
+		enter.fill(1.0)
+		for c: Vector2i in structures:
+			enter[grid.index_of(c)] = 1.0 + float(structures[c]["hp"]) * BREAK_COST * FIELD_BREAK_MULT[f]
+		var cost := _dijkstra(enter)
+		var field := PackedVector2Array()
+		field.resize(n)
+		var w := grid.width
+		for i: int in range(n):
+			if cost[i] <= 0.0 or cost[i] == INF:
+				continue
+			# The step that minimises (price of stepping in + cost from there).
+			var best := -1
+			var best_c := INF
+			for k: int in range(8):
+				var j := _nbr[i * 8 + k]
+				if j >= 0 and cost[j] + enter[j] < best_c:
+					best_c = cost[j] + enter[j]
+					best = j
+			if best >= 0:
+				field[i] = Vector2(best % w - i % w, best / w - i / w).normalized()
+		flows[f] = field
+	_repath_dirty = false
+	_structure_levels.clear()
+	for c: Vector2i in structures:
+		_structure_levels[c] = _hp_level(c)
+
+
+func _hp_level(c: Vector2i) -> int:
+	return ceili(5.0 * float(structures[c]["hp"]) / float(structures[c]["max_hp"]))
+
+
+## True when some structure has lost a fifth of its HP since the last repath.
+func _fields_stale() -> bool:
+	for c: Vector2i in structures:
+		if _hp_level(c) != int(_structure_levels.get(c, -1)):
+			return true
+	return false
+
+
+## Cost to the beacon from every cell; cost[x] is what a raider standing on x
+## still has to pay, `enter` the price of stepping onto each cell.
+func _dijkstra(enter: PackedFloat32Array) -> PackedFloat32Array:
+	var n := grid.cell_count()
+	var cost := PackedFloat32Array()
+	cost.resize(n)
+	cost.fill(INF)
+	var hc := PackedFloat32Array()
+	var hi := PackedInt32Array()
+	var start := grid.index_of(map.beacon)
+	cost[start] = 0.0
+	hc.append(0.0)
+	hi.append(start)
+	while hc.size() > 0:
+		var c0 := hc[0]
+		var i0 := hi[0]
+		var last := hc.size() - 1
+		hc[0] = hc[last]
+		hi[0] = hi[last]
+		hc.resize(last)
+		hi.resize(last)
+		var k := 0
+		while true:
+			var l := 2 * k + 1
+			if l >= last:
+				break
+			var m := l
+			if l + 1 < last and hc[l + 1] < hc[l]:
+				m = l + 1
+			if hc[m] >= hc[k]:
+				break
+			var tc := hc[k]; hc[k] = hc[m]; hc[m] = tc
+			var ti := hi[k]; hi[k] = hi[m]; hi[m] = ti
+			k = m
+		if c0 > cost[i0]:
+			continue
+		# A raider on a neighbour pays enter[i0] to step here.
+		var nc := c0 + enter[i0]
+		for s8: int in range(8):
+			var ni := _nbr[i0 * 8 + s8]
+			if ni < 0 or nc >= cost[ni]:
+				continue
+			cost[ni] = nc
+			hc.append(nc)
+			hi.append(ni)
+			var j := hc.size() - 1
+			while j > 0:
+				var parent := (j - 1) / 2
+				if hc[parent] <= hc[j]:
+					break
+				var tc := hc[j]; hc[j] = hc[parent]; hc[parent] = tc
+				var ti := hi[j]; hi[j] = hi[parent]; hi[parent] = ti
+				j = parent
+	return cost
+
+
+# --- Structures ----------------------------------------------------------------
+
+func _add_structure(c: Vector2i, kind_name: String, max_hp: float) -> void:
+	grid.set_terrain(c, TileGrid.Terrain.WALL)
+	structures[c] = {"kind": kind_name, "hp": max_hp, "max_hp": max_hp}
+
+
+func _remove_structure(c: Vector2i) -> void:
+	structures.erase(c)
+	grid.set_terrain(c, TileGrid.Terrain.OPEN)
+	for t: Dictionary in turrets.duplicate():
+		if t["cell"] == c:
+			turrets.erase(t)
+	_repath_dirty = true
+	map.queue_redraw()
+
+
+func _damage_structure(c: Vector2i, amount: float) -> void:
+	var st: Dictionary = structures[c]
+	st["hp"] = float(st["hp"]) - amount
+	if float(st["hp"]) <= 0.0:
+		_splats.append({"p": Vector2(c), "t": 3.0})
+		_remove_structure(c)
 
 
 # --- Horde ---------------------------------------------------------------------
@@ -222,7 +390,7 @@ func _spawn(i: int, at: Vector2) -> void:
 func _random_far_point() -> Vector2:
 	while true:
 		var c := Vector2i(_rng.randi_range(0, MAP_W - 1), _rng.randi_range(0, MAP_H - 1))
-		if dist[grid.index_of(c)] > 14:
+		if dist[grid.index_of(c)] > 14 and grid.is_passable(c):
 			return Vector2(c) + Vector2(_rng.randf_range(-0.4, 0.4), _rng.randf_range(-0.4, 0.4))
 	return Vector2.ZERO
 
@@ -281,11 +449,17 @@ func _step(from: int, to: int, dt: float) -> void:
 		# Movement.
 		var cx := clampi(roundi(p.x), 0, w - 1)
 		var cy := clampi(roundi(p.y), 0, MAP_H - 1)
-		var dir := flow[cx + cy * w]
+		var dir: Vector2 = flows[TYPE_FIELD[t]][cx + cy * w]
 		var speed := SPEED
 		if fleeing[i]:
 			dir = -dir
 			speed = FLEE_SPEED
+		elif dir != Vector2.ZERO:
+			# The field says go through a structure: hit it when close enough.
+			var ahead := Vector2i(cx, cy) + Vector2i(dir.round())
+			if structures.has(ahead) and p.distance_squared_to(Vector2(ahead)) < 1.0:
+				_damage_structure(ahead, TYPE_DPS[t] * dt)
+				speed = 0.0
 		var push := Vector2.ZERO
 		var d := dens[b]
 		if d > CROWD:
@@ -301,7 +475,7 @@ func _step(from: int, to: int, dt: float) -> void:
 				np = p
 		var ncx := clampi(roundi(np.x), 0, w - 1)
 		var ncy := clampi(roundi(np.y), 0, MAP_H - 1)
-		if not fleeing[i] and dist[ncx + ncy * w] == 0:
+		if not fleeing[i] and Vector2i(ncx, ncy) == map.beacon:
 			beacon_hp -= 1
 			_respawn(i)
 			continue
@@ -311,7 +485,7 @@ func _step(from: int, to: int, dt: float) -> void:
 			continue
 		_relocate(i, np)
 		# Shooters note the closest raider they saw (turrets sit near the beacon).
-		if dist[ncx + ncy * w] <= 14:
+		if dist[ncx + ncy * w] >= 0 and dist[ncx + ncy * w] <= 14:
 			for s: Dictionary in turrets:
 				var dd: float = np.distance_squared_to(s["pos"])
 				if dd <= 49.0 and dd < float(s["best"]):
@@ -382,35 +556,21 @@ func _scare(at: Vector2, radius: float) -> void:
 
 # --- Building ------------------------------------------------------------------
 
-## Shift-click: put down or take away a wall. The flow field is rebuilt at
-## once, so the whole horde reroutes around it. Sealing the beacon off is
-## refused, as in the design (later: raiders attack walls instead).
+## Shift-click: put down or take away a wall. The flow fields are rebuilt,
+## so the horde reroutes at once. Sealing the beacon off is allowed: then the
+## horde picks the weakest point and breaks through.
 func _toggle_wall(c: Vector2i) -> void:
 	if not grid.in_bounds(c) or TileGrid.distance(c, map.beacon) <= 1:
 		return
-	var t := grid.get_terrain(c)
-	if t == TileGrid.Terrain.WALL and map.built.has(c):
-		grid.set_terrain(c, TileGrid.Terrain.OPEN)
-		map.built.erase(c)
-	elif t == TileGrid.Terrain.OPEN:
-		grid.set_terrain(c, TileGrid.Terrain.WALL)
-		if not _edges_reach_beacon():
-			grid.set_terrain(c, TileGrid.Terrain.OPEN)
-			_flash = 0.4
-			return
-		map.built[c] = true
+	if structures.has(c) and structures[c]["kind"] == "wall":
+		_remove_structure(c)
+	elif grid.get_terrain(c) == TileGrid.Terrain.OPEN:
+		_add_structure(c, "wall", WALL_HP)
+		_repath_dirty = true
 	else:
 		return
 	_build_flow()
 	map.queue_redraw()
-
-
-func _edges_reach_beacon() -> bool:
-	var seen := grid.reachable(map.beacon, 100000)
-	for c: Vector2i in seen:
-		if grid.is_edge(c):
-			return true
-	return false
 
 
 # --- Keeper --------------------------------------------------------------------
@@ -443,6 +603,16 @@ func _process(delta: float) -> void:
 			for k: int in range(shock.size()):
 				shock[k] *= SHOCK_DECAY
 		_sim_ms = lerpf(_sim_ms, (Time.get_ticks_usec() - t0) / 1000.0, 0.1)
+		_repath_timer -= delta
+		if _repath_timer <= 0.0 and (_repath_dirty or _fields_stale()):
+			# Damage changes what's worth breaking: refresh the fields now and then.
+			_repath_timer = REPATH_SECONDS
+			var t2 := Time.get_ticks_usec()
+			_build_flow()
+			_repath_ms = (Time.get_ticks_usec() - t2) / 1000.0
+			map.queue_redraw()
+		elif _repath_dirty:
+			_build_flow()
 		for s: Dictionary in turrets:
 			_shoot(s, delta, Color("#ffe27a"))
 		_shoot(keeper, delta, Color("#9fd0ff"))
@@ -460,8 +630,8 @@ func _process(delta: float) -> void:
 	var scared := 0
 	for f: int in fear:
 		scared += f
-	_hud.text = "RTS spike   %d raiders   %d panicking   kills %d   routs %d   beacon %d   %d FPS   sim %.1f ms   draw %.1f ms\n+/- horde size   right-click: move keeper   shift-click: wall   left-click: scare   Space: pause   WASD / middle-drag: pan   wheel: zoom   R: reset" % [
-		pos.size(), scared, kills, routs, beacon_hp, Engine.get_frames_per_second(), _sim_ms, _draw_ms]
+	_hud.text = "RTS spike   %d raiders   %d panicking   kills %d   routs %d   beacon %d   %d FPS   sim %.1f ms   draw %.1f ms   repath %.0f ms\n+/- horde size   right-click: move keeper   shift-click: wall   left-click: scare   Space: pause   WASD / middle-drag: pan   wheel: zoom   R: reset" % [
+		pos.size(), scared, kills, routs, beacon_hp, Engine.get_frames_per_second(), _sim_ms, _draw_ms, _repath_ms]
 
 
 func _upload() -> void:
@@ -502,6 +672,12 @@ func _draw_fx() -> void:
 		var p: Vector2 = f["p"] * TILE + Vector2(8, 8)
 		var alpha := clampf(float(f["t"]) / 2.0, 0.0, 0.7)
 		_fx.draw_rect(Rect2(p + Vector2(-2, 1), Vector2(4, 2)), Color(0.45, 0.05, 0.05, alpha))
+	for c: Vector2i in structures:
+		var st: Dictionary = structures[c]
+		if float(st["hp"]) < float(st["max_hp"]):
+			var bp2 := Vector2(c) * TILE + Vector2(1, -7)
+			_fx.draw_rect(Rect2(bp2, Vector2(14, 2)), Color(0, 0, 0, 0.7))
+			_fx.draw_rect(Rect2(bp2, Vector2(14.0 * float(st["hp"]) / float(st["max_hp"]), 2)), Color("#ff7a2f"))
 	for s: Dictionary in turrets:
 		var p: Vector2 = s["pos"] * TILE + Vector2(8, 8)
 		_fx.draw_arc(p, float(s["range"]) * TILE, 0.0, TAU, 64, Color(1, 0.9, 0.5, 0.12), 1.0)

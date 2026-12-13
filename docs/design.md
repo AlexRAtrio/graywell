@@ -45,7 +45,9 @@ Building is the main lever of the game. The horde always takes the shortest open
 
 - **Mazing is allowed and encouraged.** Long funnels past turrets, choke points under a floodlight, a detour across the ice.
 - **Density is a weapon.** Fear spreads through crowd cells, so a packed funnel breaks far more easily than a loose crowd. A kill zone is where you squeeze the horde and then scare it.
-- **No full seal:** a wall that would cut every path from the edges to the beacon is refused (open question: allow it, and have the front ranks and sappers break through the weakest wall instead).
+- **Everything you place can be destroyed:** walls, turrets, lights, mines. Each has HP; raiders hit what stands in their way, and you repair or rebuild it.
+- **Break or bypass** is the horde's decision, made like its others, as a weighing of costs: in the flow field a structure counts as a detour of *(its remaining HP × the raider type's reluctance to break things)* tiles. A strong wall with a short way round gets walked around; a weak one, or one with a long detour, gets broken. As a wall loses HP the balance tips and more of the crowd commits to it. Brutes and sappers have a low reluctance, so they break what grunts would avoid; fleeing raiders never stop to break anything. Later inputs to the same cost: crowd pressure (a long queue on the detour makes breaking more attractive) and courage.
+- **Sealing the beacon off is allowed:** the horde then picks the cheapest point in your ring and breaks through there, so a full ring is a commitment to defend it.
 - **When to build:** mostly by day, with the clock stopped. At night you can still build, repair and sell while paused, at a higher price, to patch a breach or open a new funnel mid-wave.
 
 ## 4. Defences (automatic)
@@ -54,14 +56,14 @@ Every building works on its own: **it shoots at rate X at targets inside radius 
 
 | Build | Does | Nerve effect |
 |---|---|---|
-| **Wall** | Blocks movement. Raiders attack it to get through. | None. It funnels the crowd into kill zones, which makes fear spread faster (density). |
+| **Wall** | Blocks movement. Raiders break it or walk around it (see 3). | None. It funnels the crowd into kill zones, which makes fear spread faster (density). |
 | **Gun turret** | Fires at the nearest raider in radius, at a fixed rate. | Each kill scares raiders around the victim. |
 | **Machine-gun nest** | Fast, inaccurate, sweeps the densest spot in its radius. | Suppression: raiders inside its radius gain fear every second. |
 | **Floodlight** | Lights a radius. No damage. | Lit raiders gain fear; defences get more range on lit targets. |
 | **Mortar** | Slow, big splash at long range, prefers clusters. | A hit causes a burst of fear around the impact. |
 | **Mine field** | Hidden, single use. | Big fear burst; crowds avoid the spot afterwards. |
 
-Upgrades (rate, radius, HP) by day. **Walls can't seal the beacon off completely**: placement is refused if no path is left.
+Upgrades (rate, radius, HP) by day. Every defence has HP and can be destroyed (see 3).
 
 ## 5. The horde
 
@@ -124,7 +126,7 @@ Few, readable at a glance by silhouette and colour, each changing how fear moves
 **Horde at scale:**
 
 - Data-oriented: raiders are rows in packed arrays (`PackedVector2Array` positions, `PackedFloat32Array` courage, `PackedByteArray` type and state), not objects or nodes.
-- Shared flow fields per goal, recomputed only when walls change (about 100 ms on a 96×64 map in GDScript in the spike: fine by day or paused, to be made incremental for mid-night building).
+- Shared flow fields per goal and per break-reluctance group, built with Dijkstra over a static neighbour table. Rebuilt when something is built or destroyed, and when a structure loses a fifth of its HP: about 25 ms for two fields on a 96×64 map in GDScript.
 - Crowd-density and fear-density grids, updated incrementally as raiders change cell.
 - Updates are **time-sliced**: a tick updates the whole horde, spread over the frames between ticks; drawing interpolates.
 - Drawn with one `MultiMeshInstance2D` per raider type, with per-instance colour and animation frame.
@@ -138,7 +140,7 @@ Each milestone ships with tests and leaves the game playable; Àlex playtests ea
 
 | # | Milestone | Done when |
 |---|---|---|
-| R0 | **Spike** (done): horde on a flow field, density separation, panic spread, top-down, humanoid sprites, automatic turrets, walls that reroute the horde live | 10,000 raiders at 60 FPS; turrets kill, kills scare, walls reroute. |
+| R0 | **Spike** (done): horde on a flow field, density separation, panic spread, top-down, humanoid sprites, automatic turrets, walls that reroute the horde live, destructible structures with break-or-bypass | 10,000 raiders at 60 FPS; turrets kill, kills scare, walls reroute, a sealed ring gets broken at its weakest point. |
 | R1 | **Horde core:** move the spike into a deterministic `core/horde.gd` with tests; top-down level renderer with art; keeper movement and auto-fire | Determinism test; a scare test (a kill makes neighbours' courage drop; a rout reaches the edge). |
 | R2 | **Defences and the day phase:** walls (no-seal check), gun turret, floodlight; scrap, building, selling; night preview | A full 3-night run plays; scrap totals add up. |
 | R3 | **Fear in full:** contagion, routing with loot, rallying, officers; panic visible in the sprites | A killed officer starts a measurable rout in a test crowd. |

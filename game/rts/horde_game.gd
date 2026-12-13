@@ -11,6 +11,9 @@ extends Node2D
 ## Lose when the beacon's HP hits 0; win after NIGHTS nights.
 
 const TILE := TopdownMap.TILE
+const ColonyMapScript := preload("res://game/rts/colony_map.gd")
+const PawnAtlasScript := preload("res://game/rts/pawn_atlas.gd")
+const INK := Color("#1d1a17")
 const MAP_W := 96
 const MAP_H := 64
 const NIGHTS := 5
@@ -140,7 +143,7 @@ func _new_game() -> void:
 		map.queue_free()
 		remove_child(_fx)
 	_rng.seed = Time.get_ticks_usec()
-	map = TopdownMap.new()
+	map = ColonyMapScript.new()
 	add_child(map)
 	move_child(map, 0)
 	map.generate(MAP_W, MAP_H, 11)
@@ -199,10 +202,10 @@ func _setup_multimesh() -> void:
 	_mm.use_colors = true
 	_mm.use_custom_data = true
 	var quad := QuadMesh.new()
-	quad.size = Vector2(9, -12)  # negative: QuadMesh is Y-up, the canvas is Y-down
+	quad.size = Vector2(PawnAtlasScript.CELL_W, -PawnAtlasScript.CELL_H)  # negative: QuadMesh is Y-up
 	_mm.mesh = quad
 	_mmi.multimesh = _mm
-	_mmi.texture = load("res://art/horde.png")
+	_mmi.texture = PawnAtlasScript.build()
 	var mat := ShaderMaterial.new()
 	var shader := Shader.new()
 	shader.code = """
@@ -675,6 +678,7 @@ func _shoot(s: Dictionary, delta: float, color: Color) -> void:
 		s["best"] = 1e9
 		return
 	s["cooldown"] = 1.0 / float(s["rate"])
+	s["aim"] = (pos[i] - Vector2(s["pos"])).angle()
 	_tracers.append({"a": s["pos"], "b": pos[i], "t": 0.08, "color": color})
 	s["target"] = -1
 	s["best"] = 1e9
@@ -790,7 +794,7 @@ func _upload() -> void:
 			alpha = minf(alpha, clampf((SCATTER_SECONDS - flee_t[i]) / FADE, 0.0, 1.0))
 		var scared := fleeing[i] == 1
 		buf[k] = 1.0; buf[k + 1] = 0.0; buf[k + 2] = 0.0; buf[k + 3] = p.x * TILE + 8.0
-		buf[k + 4] = 0.0; buf[k + 5] = 1.0; buf[k + 6] = 0.0; buf[k + 7] = p.y * TILE + 2.0
+		buf[k + 4] = 0.0; buf[k + 5] = 1.0; buf[k + 6] = 0.0; buf[k + 7] = p.y * TILE + 4.0
 		var tint := 1.25 if scared else 1.0
 		buf[k + 8] = tint; buf[k + 9] = tint; buf[k + 10] = 0.8 if scared else 1.0; buf[k + 11] = alpha
 		buf[k + 12] = float((frame + i) % 2 + 4) if scared else float((frame + i) % 4)
@@ -807,25 +811,37 @@ func _draw_fx() -> void:
 	_fx.draw_circle(bp, 3.0, Color("#ffd23a", 0.6 + 0.4 * blink))
 	_fx.draw_circle(bp, 14.0, Color("#ffd23a", 0.10 * blink))
 	for f: Dictionary in _splats:
-		var p: Vector2 = f["p"] * TILE + Vector2(8, 8)
-		_fx.draw_rect(Rect2(p + Vector2(-2, 1), Vector2(4, 2)), Color(0.45, 0.05, 0.05, clampf(float(f["t"]) / 2.0, 0.0, 0.7)))
+		var p: Vector2 = f["p"] * TILE + Vector2(8, 10)
+		var al := clampf(float(f["t"]) / 2.0, 0.0, 0.75)
+		_fx.draw_circle(p, 2.5, Color(0.42, 0.06, 0.05, al))
+		_fx.draw_circle(p + Vector2(2, 1), 1.5, Color(0.42, 0.06, 0.05, al))
 	for s: Dictionary in turrets:
 		var p: Vector2 = s["pos"] * TILE + Vector2(8, 8)
-		_fx.draw_arc(p, float(s["range"]) * TILE, 0.0, TAU, 64, Color(1, 0.9, 0.5, 0.10), 1.0)
-		_fx.draw_rect(Rect2(p - Vector2(6, 6), Vector2(12, 12)), Color("#46413d"))
-		_fx.draw_rect(Rect2(p - Vector2(5, 7), Vector2(10, 10)), Color("#7d756b"))
-		_fx.draw_circle(p - Vector2(0, 2), 3.0, Color("#2f4c50"))
+		if phase == "day":
+			_fx.draw_arc(p, float(s["range"]) * TILE, 0.0, TAU, 64, Color(0.2, 0.25, 0.3, 0.25), 1.0)
+		_fx.draw_rect(Rect2(p - Vector2(8, 8), Vector2(16, 16)), INK)
+		_fx.draw_rect(Rect2(p - Vector2(6, 6), Vector2(12, 12)), Color("#7b8087"))
+		_fx.draw_rect(Rect2(p - Vector2(6, 6), Vector2(12, 2)), Color("#959aa1"))
+		var aim: float = s.get("aim", -PI / 2.0)
+		var tip := p + Vector2.from_angle(aim) * 9.0
+		_fx.draw_line(p, tip, INK, 4.0)
+		_fx.draw_line(p, tip - Vector2.from_angle(aim), Color("#4a4e54"), 2.0)
+		_fx.draw_circle(p, 4.5, INK)
+		_fx.draw_circle(p, 3.5, Color("#5b6067"))
 	for c: Vector2i in structures:
 		var st: Dictionary = structures[c]
 		if float(st["hp"]) < float(st["max_hp"]):
-			var hb := Vector2(c) * TILE + Vector2(1, -7)
-			_fx.draw_rect(Rect2(hb, Vector2(14, 2)), Color(0, 0, 0, 0.7))
-			_fx.draw_rect(Rect2(hb, Vector2(14.0 * float(st["hp"]) / float(st["max_hp"]), 2)), Color("#ff7a2f"))
+			var hb := Vector2(c) * TILE + Vector2(1, -5)
+			_fx.draw_rect(Rect2(hb - Vector2(1, 1), Vector2(16, 4)), INK)
+			_fx.draw_rect(Rect2(hb, Vector2(14.0 * float(st["hp"]) / float(st["max_hp"]), 2)), Color("#d9643a"))
+	# The keeper: a pawn in blue with a ring so you can always find them.
 	var kp: Vector2 = keeper["pos"] * TILE + Vector2(8, 8)
-	_fx.draw_circle(kp + Vector2(0, 3), 5.0, Color(0, 0, 0, 0.3))
-	_fx.draw_circle(kp, 4.5, Color("#141820"))
-	_fx.draw_circle(kp, 3.5, Color("#3f74d8"))
-	_fx.draw_circle(kp - Vector2(0, 1), 1.6, Color("#e3b387"))
+	_fx.draw_arc(kp + Vector2(0, 4), 7.0, 0.0, TAU, 24, Color("#3f74d8", 0.8), 1.0)
+	_fx.draw_circle(kp + Vector2(0, 6), 4.0, Color(0, 0, 0, 0.25))
+	_fx.draw_circle(kp + Vector2(0, 2), 4.6, INK)
+	_fx.draw_circle(kp + Vector2(0, 2), 3.6, Color("#3f74d8"))
+	_fx.draw_circle(kp - Vector2(0, 3), 3.9, INK)
+	_fx.draw_circle(kp - Vector2(0, 3), 2.9, Color("#e2b08a"))
 	for f: Dictionary in _tracers:
 		_fx.draw_line(f["a"] * TILE + Vector2(8, 6), f["b"] * TILE + Vector2(8, 6), f["color"], 1.0)
 	if phase == "day":
@@ -863,12 +879,12 @@ func _build_ui() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
 	var strip := ColorRect.new()
-	strip.color = Color(0, 0, 0, 0.55)
+	strip.color = Color(0.12, 0.115, 0.11, 0.92)
 	strip.size = Vector2(640, 18)
 	strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(strip)
 	var bottom := ColorRect.new()
-	bottom.color = Color(0, 0, 0, 0.55)
+	bottom.color = Color(0.12, 0.115, 0.11, 0.92)
 	bottom.position = Vector2(0, 318)
 	bottom.size = Vector2(640, 42)
 	bottom.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -879,6 +895,7 @@ func _build_ui() -> void:
 	_hud.add_theme_color_override("font_color", Palette.INK)
 	layer.add_child(_hud)
 	var bar := HBoxContainer.new()
+	bar.theme = _ui_theme()
 	bar.position = Vector2(6, 321)
 	bar.add_theme_constant_override("separation", 4)
 	layer.add_child(bar)
@@ -964,8 +981,36 @@ func _make_help_card() -> PanelContainer:
 	return panel
 
 
+## Flat dark panels and buttons, amber when selected.
+func _ui_theme() -> Theme:
+	var theme := Theme.new()
+	var states := {
+		"normal": [Color("#2e2c29"), Color("#4d4a45")],
+		"hover": [Color("#3b3935"), Color("#6b675f")],
+		"pressed": [Color("#5a4824"), Color("#d9a441")],
+		"hover_pressed": [Color("#66522a"), Color("#e6b552")],
+		"disabled": [Color("#262523"), Color("#3a3835")],
+	}
+	for state: String in states:
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = states[state][0]
+		sb.border_color = states[state][1]
+		sb.set_border_width_all(1)
+		sb.content_margin_left = 6
+		sb.content_margin_right = 6
+		theme.set_stylebox(state, "Button", sb)
+	theme.set_color("font_color", "Button", Color("#e8e2d6"))
+	theme.set_color("font_pressed_color", "Button", Color("#fff3d6"))
+	theme.set_color("font_hover_color", "Button", Color.WHITE)
+	return theme
+
+
 func _refresh_ui() -> void:
 	var day := phase == "day"
+	var cm := map as ColonyMapScript
+	if cm != null and cm.show_grid != day:
+		cm.show_grid = day
+		cm.queue_redraw()
 	for t: String in ["wall", "turret", "sell", "start"]:
 		_buttons[t].visible = day
 	for t: String in ["wall", "turret", "sell"]:

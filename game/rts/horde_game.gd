@@ -875,7 +875,7 @@ func _refresh_hud() -> void:
 				var cd := float(sim.cooldowns[k[0]])
 				var label: String = k[1] + (" %ds" % ceili(cd) if cd > 0.0 else "")
 				parts.append(("[%s]" % label) if ability == k[0] else label)
-			help = "%s   Left-click: use   Right-click: move keeper   Space: pause   F: fast" % "  ".join(parts)
+			help = "%s   Left-click: use   Right-click: move keeper   Space: pause   F: speed 1-2-4-8x" % "  ".join(parts)
 		_:
 			help = "N: new game"
 	_msg.text = _note if _note_t > 0.0 else help
@@ -897,7 +897,7 @@ func _toggle_pause() -> void:
 
 
 func _toggle_speed() -> void:
-	_speed = 2 if _speed == 1 else 1
+	_speed = {1: 2, 2: 4, 4: 8}.get(_speed, 1)
 	_refresh_ui()
 
 

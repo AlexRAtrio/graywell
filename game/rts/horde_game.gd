@@ -367,6 +367,54 @@ func _upload() -> void:
 	_mm.buffer = buf
 
 
+## Point at an alien at night to see how it's deciding: its stance against its
+## comfort band, the four actions it weighs, what each would leave its stance
+## at, how useful each is, and which it took.
+func _draw_inspector() -> void:
+	if sim.phase != "night" or sim.n == 0:
+		return
+	var m := get_global_mouse_position() / TILE - Vector2(0.5, 0.25)
+	var best := -1
+	var best_d := 1.5 * 1.5
+	for i: int in range(sim.n):
+		var dd := sim.pos[i].distance_squared_to(m)
+		if dd < best_d:
+			best_d = dd
+			best = i
+	if best < 0:
+		return
+	var at := sim.pos[best] * TILE + Vector2(8, 8)
+	_fx.draw_arc(at, 7.0, 0.0, TAU, 20, Color(1, 1, 1, 0.8), 1.0)
+	var z := camera.zoom.x
+	var o := at + Vector2(10, -10)
+	_fx.draw_set_transform(o, 0.0, Vector2.ONE / z * 2.0)
+	var font := ThemeDB.fallback_font
+	var w := 150.0
+	_fx.draw_rect(Rect2(0, 0, w, 86), Color(0.05, 0.06, 0.08, 0.85))
+	var kind_name: String = Sim.TYPE_NAMES[sim.kind[best]].trim_suffix("s")
+	var state := "fleeing" if sim.fleeing[best] else ("furious" if sim.fury[best] > 0.0 else ("scout" if sim.scout[best] != 0 else ""))
+	_fx.draw_string(font, Vector2(4, 10), "%s  %s" % [kind_name, state], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("#e8e8e8"))
+	# Stance bar with the comfort band.
+	var tgt := sim.comfort_target(best)
+	var bx := 4.0
+	var bw := w - 8.0
+	_fx.draw_rect(Rect2(bx, 14, bw, 6), Color(0.2, 0.2, 0.22))
+	var lo := clampf(tgt - Sim.STANCE_BAND, 0.0, 1.0)
+	var hi := clampf(tgt + Sim.STANCE_BAND, 0.0, 1.0)
+	_fx.draw_rect(Rect2(bx + lo * bw, 14, (hi - lo) * bw, 6), Color(0.3, 0.7, 0.4, 0.6))
+	_fx.draw_rect(Rect2(bx + sim.courage[best] * bw - 1, 12, 2, 10), Color("#ffd23a"))
+	_fx.draw_string(font, Vector2(4, 31), "stance %.2f   comfort %.2f" % [sim.courage[best], tgt], HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color("#b8b8b8"))
+	var y := 42.0
+	for opt: Dictionary in sim.evaluate(best):
+		var a: int = opt["act"]
+		var chosen: bool = a == sim.act[best] and not sim.fleeing[best]
+		var col := Color("#ffd23a") if chosen else (Color("#8fd09a") if opt["in_band"] else Color("#808080"))
+		var line := "%s %-13s -> %.2f  use %+.1f" % [">" if chosen else " ", Sim.ACT_NAMES[a], opt["stance"], opt["utility"]]
+		_fx.draw_string(font, Vector2(4, y), line, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, col)
+		y += 11.0
+	_fx.draw_set_transform(Vector2.ZERO)
+
+
 func _draw_fx() -> void:
 	var bp := Vector2(map.beacon) * TILE + Vector2(8, 5)
 	var blink := 0.5 + 0.5 * sin(map.time * 3.0)
@@ -437,6 +485,7 @@ func _draw_fx() -> void:
 		if sim.manned.has(c):
 			_fx.draw_circle(gp + Vector2(6, 6), 3.0, INK)
 			_fx.draw_circle(gp + Vector2(6, 6), 2.0, Color("#5aa0e0"))
+	_draw_inspector()
 	# The defence the swarm remembers and is coming for: a red reticle.
 	if sim.structures.has(sim.marked):
 		var mk := Vector2(sim.marked) * TILE + Vector2(8, 8)
@@ -708,6 +757,8 @@ Your keeper can be hurt by aliens who reach them; at 0 they go down and get back
 Abilities: [b]1[/b] Flare (lights an area and scares everyone in it)  [b]2[/b] Charge (dash, bowling aliens over)  [b]3[/b] Fix (repairs buildings round the keeper).
 [b]Left-click[/b]: use the selected ability
 [b]Right-click[/b]: move the keeper    [b]Space[/b]: pause    [b]F[/b]: fast
+
+[b]HOW THEY THINK[/b]  Each alien has a stance (how safe it feels) and a comfort zone. About once a second it weighs four moves: push on, take the careful route, hold back in the dark, or charge. It keeps the moves that would leave it feeling as safe as it likes, and picks the most useful of those. Shaken aliens hang back, steady ones push, and ones that feel too safe charge. Danger the swarm knows about, your lights and losses lower its stance; darkness, numbers, and seeing a building fall or your keeper drop raise it. Point at an alien at night to see its stance, its comfort zone (green), the moves it weighed and the one it took.
 
 Camera: WASD or arrows, mouse wheel to zoom, middle-drag to pan.  [b]N[/b]: new game
 

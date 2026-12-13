@@ -11,7 +11,7 @@ const KEEPER_ID := "keeper"
 
 var game_seed: int = 0
 var rng: Rng
-var grid: HexGrid
+var grid: TileGrid
 
 var tick: int = 0
 var wave: int = 1
@@ -36,11 +36,18 @@ var raiders: Array[RaiderState] = []
 var next_raider_id: int = 1
 
 
-## A new game on a generated map, in the build phase of wave 1.
-static func create(config: GameConfig, seed_value: int) -> GameState:
+## A new game on a hand-made level, in the build phase of wave 1.
+static func create(config: GameConfig, seed_value: int, level: Level = null) -> GameState:
+	if level == null:
+		var map: Dictionary = config.balance.get("map", {})
+		level = Level.load_file(str(map.get("level", Level.DEFAULT_PATH)))
 	var state := empty(config, seed_value)
-	MapGen.generate(state, config)
-	state.keeper_cell = state.beacon_cell + Vector2i(0, 1)
+	if not level.is_valid():
+		push_error("Level: " + "; ".join(level.errors))
+		return state
+	state.grid = level.build_grid()
+	state.beacon_cell = level.beacon
+	state.keeper_cell = level.keeper_start
 	return state
 
 
@@ -49,9 +56,9 @@ static func empty(config: GameConfig, seed_value: int) -> GameState:
 	var state := GameState.new()
 	state.game_seed = seed_value
 	state.rng = Rng.new(seed_value)
-	state.grid = HexGrid.new(config.integer("map.width", 13), config.integer("map.height", 11))
+	state.grid = TileGrid.new(config.integer("map.width", 13), config.integer("map.height", 11))
 	state.beacon_cell = Vector2i(floori(state.grid.width / 2.0), floori(state.grid.height / 2.0))
-	state.grid.set_terrain(state.beacon_cell, HexGrid.Terrain.BEACON)
+	state.grid.set_terrain(state.beacon_cell, TileGrid.Terrain.BEACON)
 	state.keeper_cell = state.beacon_cell + Vector2i(0, 1)
 	state.beacon_max_hp = config.integer("beacon.hp", 5)
 	state.beacon_hp = state.beacon_max_hp
@@ -131,7 +138,7 @@ static func from_dict(data: Dictionary) -> GameState:
 	state.game_seed = int(data["seed"])
 	state.rng = Rng.new(state.game_seed)
 	state.rng.set_state(str(data["rng_state"]).to_int())
-	state.grid = HexGrid.from_dict(data["grid"])
+	state.grid = TileGrid.from_dict(data["grid"])
 	state.tick = int(data["tick"])
 	state.wave = int(data["wave"])
 	state.phase = str(data["phase"])

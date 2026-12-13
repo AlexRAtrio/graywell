@@ -4,7 +4,7 @@
     "ticks_per_turn": 10,
     "decision_interval_ticks": 5,
     "commit_ticks": 5,
-    "move_hex_ticks": 4,
+    "move_hex_ticks": 3,
     "aim_fire_ticks": 3,
     "reload_ticks": 10,
     "fire_cooldown_ticks": 10
@@ -12,11 +12,8 @@
   "map": {
     "width": 13,
     "height": 11,
-    "rocks": 13,
-    "ruins": 9,
-    "sandbags": 7,
-    "beacon_clear_radius": 2,
-    "spawn_min_distance": 6
+    "spawn_min_distance": 10,
+    "level": "res://levels/ridge.txt"
   },
   "stance": {
     "min": -100,
@@ -93,7 +90,7 @@
     "rounds": 6,
     "range": 9,
     "action_points": 2,
-    "move_hexes_per_ap": 2,
+    "move_hexes_per_ap": 3,
     "cost_move": 1,
     "cost_shoot": 1,
     "cost_reload": 1,

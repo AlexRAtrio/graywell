@@ -31,8 +31,9 @@ func test_decision_records_every_candidate() -> void:
 	var state := _night(Vector2i(9, 5))
 	var r := _spawn(state, "grunt", Vector2i(2, 5))
 	var record := StanceAI.decide(config, state, r)
-	# 19 cells within 2 hexes on open ground, plus shoot (keeper at range 7).
-	assert_int(record.candidates.size()).is_equal(20)
+	# Every cell within its move on open ground, plus shoot (keeper at range 7).
+	var reach := state.grid.reachable(r.cell, r.move_range, state.occupied_cells(r.id))
+	assert_int(record.candidates.size()).is_equal(reach.size() + 1)
 	assert_bool(record.pick.is_empty()).is_false()
 	assert_str(record.reason).is_not_empty()
 	for c: Dictionary in record.candidates:
@@ -54,7 +55,7 @@ func test_band_picks_most_useful_candidate_in_band() -> void:
 
 func test_out_of_band_takes_closest_to_target() -> void:
 	var state := _night(Vector2i(10, 5))
-	state.grid.set_terrain(Vector2i(3, 4), HexGrid.Terrain.ROCK)
+	state.grid.set_terrain(Vector2i(3, 4), TileGrid.Terrain.ROCK)
 	var r := _spawn(state, "grunt", Vector2i(2, 5))
 	r.stance = -30.0
 	var record := StanceAI.decide(config, state, r)
@@ -70,8 +71,8 @@ func test_panicking_raider_flees_and_never_shoots() -> void:
 	r.panicking = true
 	var record := StanceAI.decide(config, state, r)
 	assert_str(str(record.pick["kind"])).is_not_equal("shoot")
-	assert_int(HexGrid.distance(record.pick["cell"], state.keeper_cell)).is_greater(
-		HexGrid.distance(r.cell, state.keeper_cell))
+	assert_int(TileGrid.distance(record.pick["cell"], state.keeper_cell)).is_greater(
+		TileGrid.distance(r.cell, state.keeper_cell))
 
 
 func test_hit_grunt_retreats_to_cover_and_returns_within_8_turns() -> void:
@@ -79,7 +80,7 @@ func test_hit_grunt_retreats_to_cover_and_returns_within_8_turns() -> void:
 	# hexes within its 2-hex move.
 	var state := _night(Vector2i(9, 5))
 	for row: int in range(2, 5):
-		state.grid.set_terrain(Vector2i(4, row), HexGrid.Terrain.ROCK)
+		state.grid.set_terrain(Vector2i(4, row), TileGrid.Terrain.ROCK)
 	var grunt := _spawn(state, "grunt", Vector2i(3, 6))
 	assert_bool(state.grid.can_see(state.keeper_cell, grunt.cell, 10)).is_true()
 
@@ -102,8 +103,8 @@ func test_hit_grunt_retreats_to_cover_and_returns_within_8_turns() -> void:
 		var hidden := not state.grid.can_see(state.keeper_cell, grunt.cell, 10)
 		if hid_at < 0 and hidden and not grunt.is_busy():
 			hid_at = state.tick
-			hiding_distance = HexGrid.distance(grunt.cell, state.beacon_cell)
-		elif hid_at >= 0 and (not hidden or HexGrid.distance(grunt.cell, state.beacon_cell) < hiding_distance):
+			hiding_distance = TileGrid.distance(grunt.cell, state.beacon_cell)
+		elif hid_at >= 0 and (not hidden or TileGrid.distance(grunt.cell, state.beacon_cell) < hiding_distance):
 			returned_at = state.tick
 	assert_int(hid_at).is_greater_equal(0)
 	assert_int(hid_at - hit_tick).is_less_equal(20)
@@ -114,9 +115,9 @@ func test_hit_grunt_retreats_to_cover_and_returns_within_8_turns() -> void:
 func test_sniper_settles_at_its_target_and_fires_from_cover() -> void:
 	var state := _night(Vector2i(10, 5))
 	for c: Vector2i in [Vector2i(2, 4), Vector2i(3, 6), Vector2i(2, 7), Vector2i(4, 3)]:
-		state.grid.set_terrain(c, HexGrid.Terrain.RUINS)
+		state.grid.set_terrain(c, TileGrid.Terrain.RUINS)
 	for c: Vector2i in [Vector2i(5, 2), Vector2i(5, 8), Vector2i(1, 3)]:
-		state.grid.set_terrain(c, HexGrid.Terrain.ROCK)
+		state.grid.set_terrain(c, TileGrid.Terrain.ROCK)
 	var sniper := _spawn(state, "sniper", Vector2i(0, 5))
 
 	var fired_from_cover_in_band := false

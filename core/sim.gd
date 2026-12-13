@@ -54,7 +54,7 @@ func _apply_command(state: GameState, command: Dictionary, events: Array[Diction
 		GameState.PHASE_BUILD:
 			match kind:
 				"place_sandbags":
-					_place_sandbags(state, command.get("cell", HexGrid.NO_CELL), events)
+					_place_sandbags(state, command.get("cell", TileGrid.NO_CELL), events)
 				"start_night":
 					_start_night(state, events)
 				_:
@@ -66,7 +66,7 @@ func _apply_command(state: GameState, command: Dictionary, events: Array[Diction
 			var ok := false
 			match kind:
 				"move":
-					ok = _keeper_move(state, command.get("cell", HexGrid.NO_CELL), events)
+					ok = _keeper_move(state, command.get("cell", TileGrid.NO_CELL), events)
 				"shoot":
 					ok = _keeper_shoot(state, int(command.get("target", -1)), events)
 				"reload":
@@ -88,16 +88,16 @@ func _reject(events: Array[Dictionary], kind: String, why: String) -> void:
 
 func can_place_sandbags(state: GameState, cell: Vector2i) -> bool:
 	return (state.phase == GameState.PHASE_BUILD and state.sandbags_left > 0
-		and state.grid.get_terrain(cell) == HexGrid.Terrain.OPEN
+		and state.grid.get_terrain(cell) == TileGrid.Terrain.OPEN
 		and cell != state.keeper_cell
-		and HexGrid.distance(cell, state.beacon_cell) <= config.integer("build.sandbag_radius", 3))
+		and TileGrid.distance(cell, state.beacon_cell) <= config.integer("build.sandbag_radius", 3))
 
 
 func _place_sandbags(state: GameState, cell: Vector2i, events: Array[Dictionary]) -> void:
 	if not can_place_sandbags(state, cell):
 		_reject(events, "place_sandbags", "can't build there")
 		return
-	state.grid.set_terrain(cell, HexGrid.Terrain.SANDBAGS)
+	state.grid.set_terrain(cell, TileGrid.Terrain.SANDBAGS)
 	state.sandbags_left -= 1
 	events.append({"type": "sandbags", "cell": cell})
 
@@ -161,7 +161,7 @@ func _damage_raider(state: GameState, target: RaiderState, events: Array[Diction
 		events.append({"type": "killed", "id": target.id, "raider_type": target.type, "cell": target.cell})
 		var radius := config.integer("event_deltas.ally_killed_radius", 5)
 		for other: RaiderState in state.raiders:
-			if HexGrid.distance(other.cell, target.cell) <= radius:
+			if TileGrid.distance(other.cell, target.cell) <= radius:
 				_bump(state, other, config.num("event_deltas.ally_killed", -10) * other.sensitivity,
 					"Ally killed nearby", events)
 		if state.raiders.is_empty():
@@ -169,7 +169,7 @@ func _damage_raider(state: GameState, target: RaiderState, events: Array[Diction
 		return
 	_bump(state, target, config.num("event_deltas.hit", -20) * target.sensitivity, "Hit", events)
 	for other: RaiderState in state.raiders:
-		if other != target and HexGrid.distance(other.cell, target.cell) == 1:
+		if other != target and TileGrid.distance(other.cell, target.cell) == 1:
 			_bump(state, other, config.num("event_deltas.adjacent_ally_hit", -2), "Ally hit next to it", events)
 
 

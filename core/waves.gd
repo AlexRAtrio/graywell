@@ -27,8 +27,8 @@ static func spawn(state: GameState, config: GameConfig) -> Array[RaiderState]:
 	var spots: Array = []
 	for i: int in range(state.grid.cell_count()):
 		var cell := state.grid.cell_at_index(i)
-		if (state.grid.is_edge(cell) and state.grid.get_terrain(cell) == HexGrid.Terrain.OPEN
-				and HexGrid.distance(cell, state.keeper_cell) >= min_dist
+		if (state.grid.is_edge(cell) and state.grid.get_terrain(cell) == TileGrid.Terrain.OPEN
+				and TileGrid.distance(cell, state.keeper_cell) >= min_dist
 				and not occupied.has(cell)):
 			spots.append(cell)
 	state.rng.shuffle(spots)

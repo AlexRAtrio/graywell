@@ -8,6 +8,7 @@ const TILE := TopdownMap.TILE
 const ColonyMapScript := preload("res://game/rts/colony_map.gd")
 const PawnAtlasScript := preload("res://game/rts/pawn_atlas.gd")
 const DarknessScript := preload("res://game/rts/darkness.gd")
+const SfxScript := preload("res://game/rts/sfx.gd")
 const INK := Color("#1d1a17")
 const ZOOM_LEVELS: Array[float] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0]
 # Ragdolls: the killing shot throws the body back and up; it spins, bounces,
@@ -54,6 +55,10 @@ var _help: PanelContainer
 var _day_panel: PanelContainer      # tonight's preview and the upgrades, by day
 var _preview: Label
 var _upgrade_buttons := {}
+var _sfx: Node
+var _shake := 0.0
+var _overlay: PanelContainer        # title, and the end-of-game card
+var _overlay_text: RichTextLabel
 var sim: HordeSim
 var _last_phase := ""
 
@@ -69,8 +74,11 @@ func _ready() -> void:
 	camera = Camera2D.new()
 	add_child(camera)
 	camera.make_current()
+	_sfx = SfxScript.new()
+	add_child(_sfx)
 	_build_ui()
 	_new_game()
+	_show_overlay("[font_size=22][b]GRAYWELL[/b][/font_size]\n\nA rescue ship is coming for the last keeper of Relay Beacon 7.\nHold the beacon for 8 nights against the horde.\n\n[color=#ffd23a]Click to begin[/color]   (H: how to play)")
 
 
 func _new_game() -> void:
@@ -240,12 +248,17 @@ func _process(delta: float) -> void:
 	map.time += delta
 	if _note_t > 0.0:
 		_note_t -= delta
-	if sim.phase == "night" and not _paused and not _help.visible:
+	if sim.phase == "night" and not _paused and not _help.visible and not _overlay.visible:
 		for _r: int in range(_speed):
 			sim._night_frame(delta)
 			_update_corpses(delta)
 	sim._move_keeper(delta)
 	_drain_sim()
+	if _shake > 0.0:
+		camera.offset = Vector2(randf_range(-1, 1), randf_range(-1, 1)) * _shake
+		_shake = maxf(0.0, _shake - delta * 10.0)
+	else:
+		camera.offset = Vector2.ZERO
 	_update_darkness(delta)
 	_upload()
 	_upload_corpses()
@@ -265,8 +278,22 @@ func _drain_sim() -> void:
 	if sim.structures_changed:
 		sim.structures_changed = false
 		map.queue_redraw()
+	var cam_tile := camera.position / TILE
+	for e: Array in sim.events:
+		var d := cam_tile.distance_to(e[1])
+		_sfx.play(e[0], d)
+		if e[0] == "boom" and d < 25.0:
+			_shake = maxf(_shake, 3.5 * (1.0 - d / 25.0))
+	sim.events.clear()
 	if sim.phase != _last_phase:
+		var was := _last_phase
 		_last_phase = sim.phase
+		if sim.phase == "night" or (was == "night" and sim.phase == "day"):
+			_sfx.play("horn")
+		if sim.phase == "won" or sim.phase == "lost":
+			_show_overlay(("[font_size=20][b]THE SHIP HAS LANDED[/b][/font_size]\n\nYou held the beacon for all %d nights." % Sim.NIGHTS) if sim.phase == "won"
+				else ("[font_size=20][b]THE BEACON WENT DARK[/b][/font_size]\n\nThe horde broke through on night %d." % sim.night))
+			_overlay_text.text += "\n\nRaiders killed: %d\nRaiders who fled: %d\n\n[color=#ffd23a]Click for a new game[/color]" % [sim.kills, sim.routs]
 		_refresh_ui()
 
 
@@ -324,6 +351,11 @@ func _upload() -> void:
 			tint = 1.3   # furious: a red flush
 			green = 0.75
 			blue = 0.7
+		if sim.flash[i] > 0.0:
+			sim.flash[i] -= get_process_delta_time()
+			tint = 3.0   # a white hit flash
+			green = 3.0
+			blue = 3.0
 		buf[k + 8] = tint; buf[k + 9] = green; buf[k + 10] = blue; buf[k + 11] = alpha
 		buf[k + 12] = float((frame + i) % 2 + 4) if scared else float((frame + i) % 4)
 		buf[k + 13] = float(sim.kind[i])
@@ -556,6 +588,31 @@ func _build_ui() -> void:
 	layer.add_child(_day_panel)
 	_help = _make_help_card()
 	layer.add_child(_help)
+	_overlay = PanelContainer.new()
+	var ostyle := StyleBoxFlat.new()
+	ostyle.bg_color = Color(0.04, 0.05, 0.08, 0.95)
+	ostyle.border_color = Color("#ffd23a")
+	ostyle.set_border_width_all(1)
+	ostyle.set_content_margin_all(14)
+	_overlay.add_theme_stylebox_override("panel", ostyle)
+	_overlay.position = Vector2(170, 90)
+	_overlay.custom_minimum_size = Vector2(300, 0)
+	_overlay_text = RichTextLabel.new()
+	_overlay_text.bbcode_enabled = true
+	_overlay_text.fit_content = true
+	_overlay_text.scroll_active = false
+	_overlay_text.custom_minimum_size = Vector2(272, 0)
+	_overlay_text.add_theme_font_size_override("normal_font_size", 10)
+	_overlay_text.add_theme_font_size_override("bold_font_size", 10)
+	_overlay_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_overlay.add_child(_overlay_text)
+	_overlay.visible = false
+	_overlay.gui_input.connect(func(e: InputEvent) -> void:
+		if e is InputEventMouseButton and e.pressed:
+			_overlay.visible = false
+			if sim.phase == "won" or sim.phase == "lost":
+				_new_game())
+	layer.add_child(_overlay)
 	var hint := Label.new()
 	hint.text = "H: how to play"
 	hint.position = Vector2(560, 3)
@@ -571,7 +628,7 @@ func _build_ui() -> void:
 
 
 const HELP_TEXT := """[b]HOLD THE BEACON FOR 8 NIGHTS[/b]
-A rescue ship is coming, guided by your beacon. It lands after the eighth night. The horde sends [color=#e8e08a]scouts[/color] (pale yellow) ahead to find your defences, and works out roughly where your guns must be from where its raiders die. Each spawn point's warband has its own temper (shown by day: bloodthirsty, steady or wary), and raiders walk at different paces. Reckless raiders go out of their way to wreck guns and lights they pass. Sometimes a slaughter makes the raiders around it [color=#e07a6a]furious[/color] (red flush) instead of afraid: they stop fearing and push through that same spot for a while. Raiders who get away (routed, or scouts back home) tell the horde what they saw: the more survivors, the more it knows next night (red on the map by day). Old knowledge fades, so moving your guns fools it. On nights 4 and 8 a [color=#d47a6a]warlord[/color] comes: he never panics and rallies raiders round him (red circle). Kill him and the horde breaks. Each night a horde walks in from the map edges and heads for the beacon (centre). Every raider that touches it takes 1 HP. At 0 you lose.
+A rescue ship is coming, guided by your beacon. It lands after the eighth night. The horde sends [color=#e8e08a]scouts[/color] (pale yellow) ahead to find your defences, and works out roughly where your guns must be from where its raiders die. Each spawn point's warband has its own temper (shown by day: bloodthirsty, steady or wary), and raiders walk at different paces. Reckless raiders go out of their way to wreck guns and lights they pass. Sometimes a slaughter makes the raiders around it [color=#e07a6a]furious[/color] (red flush) instead of afraid: they stop fearing and push through that same spot for a while. Raiders who get away (routed, or scouts back home) tell the horde what they saw: the more survivors, the more it knows next night (red on the map by day). Old knowledge fades, so moving your guns fools it. By day the panel at the top right shows who's coming tonight (the horde changes its makeup to answer your defences, more so when many survivors got back) and sells upgrades. On nights 4 and 8 a [color=#d47a6a]warlord[/color] comes: he never panics and rallies raiders round him (red circle). Kill him and the horde breaks. Each night a horde walks in from the map edges and heads for the beacon (centre). Every raider that touches it takes 1 HP. At 0 you lose.
 
 [b]DAY[/b]  (time is stopped, take your time)
 [color=#ff9a80]Red markers[/color] = where tonight's horde comes from. [color=#ff9a80]Red line[/color] = the route it will walk.
@@ -659,6 +716,12 @@ func _refresh_day_panel() -> void:
 		var pips := "■".repeat(lvl) + "□".repeat(int(Sim.UPGRADES[k]["max"]) - lvl)
 		b.text = "%s %s  %s" % [pips, Sim.UPGRADES[k]["label"], "max" if cost < 0 else str(cost)]
 		b.disabled = cost < 0 or sim.scrap < cost
+
+
+func _show_overlay(bbcode: String) -> void:
+	_overlay_text.text = "[center]%s[/center]" % bbcode
+	_overlay.visible = true
+	_help.visible = false
 
 
 func _make_help_card() -> PanelContainer:

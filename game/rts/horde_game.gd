@@ -17,7 +17,7 @@ const INK := Color("#1d1a17")
 const MAP_W := 96
 const MAP_H := 64
 const NIGHTS := 5
-const WAVE_SIZE: Array[int] = [400, 900, 1800, 3200, 5000]
+const WAVE_SIZE: Array[int] = [800, 2000, 4000, 6500, 9500]
 const WAVE_SECONDS := 40.0     # how long a night's spawning lasts
 const SPAWN_POINTS: Array[int] = [2, 2, 3, 3, 4]
 const CAPACITY := 10000
@@ -37,14 +37,23 @@ const PANIC_AT := 0.25
 const RALLY_AT := 0.6
 const ZOOM_LEVELS: Array[float] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0]
 # Raider types: grunt, brute, sniper, officer (rows of art/horde.png).
-const TYPE_WEIGHT := [0.86, 0.07, 0.05, 0.02]
-const TYPE_FEAR := [1.0, 0.4, 1.2, 0.6]
-const TYPE_HP := [1, 5, 1, 3]
-const TYPE_SCRAP := [0.25, 1.2, 0.6, 2.0]
+# Raider types: grunt, brute, sniper, officer, sapper (rows of the pawn atlas).
+# Snipers shoot buildings from range; officers steady the crowd round them;
+# sappers head for walls and blow themselves up against them (from night 2).
+const TYPE_WEIGHT := [0.84, 0.07, 0.05, 0.02, 0.02]
+const TYPE_FEAR := [1.0, 0.4, 1.2, 0.3, 0.8]
+const TYPE_HP := [1, 5, 1, 3, 2]
+const TYPE_SCRAP := [0.25, 1.2, 0.6, 2.0, 1.0]
+const SNIPER_RANGE := 5.0
+const SNIPER_DAMAGE := 4.0
+const SNIPER_CHANCE := 0.08      # per sim step: chance a sniper takes a shot
+const OFFICER_CALM := 0.6        # share of the shock an officer cancels round him
+const SAPPER_DAMAGE := 70.0
+const SAPPER_RADIUS := 1.6
 const DAWN_SCRAP := 120        # paid at dawn, plus 40 per night survived
-const TYPE_FIELD := [0, 1, 0, 0]
-const FIELD_BREAK_MULT := [1.0, 0.25]
-const TYPE_DPS := [1.0, 4.0, 0.5, 1.0]
+const TYPE_FIELD := [0, 1, 0, 0, 2]
+const FIELD_BREAK_MULT := [1.0, 0.25, 0.03]
+const TYPE_DPS := [1.0, 4.0, 0.5, 1.0, 0.0]
 const BREAK_COST := 0.4
 const REPATH_SECONDS := 1.5
 # Personality: each raider gets a caution score from -5 (reckless) to +5
@@ -69,7 +78,7 @@ const START_SCRAP := 200
 # Buildables: cost, HP; turrets also range (tiles) and shots per second.
 const BUILD := {
 	"wall": {"cost": 2, "hp": 40.0},
-	"turret": {"cost": 30, "hp": 60.0, "range": 6.0, "rate": 2.5},
+	"turret": {"cost": 40, "hp": 60.0, "range": 6.0, "rate": 2.0},
 	# Lobs a boulder at the thickest crowd in range; everything near the impact
 	# dies and is thrown outward. Slow, can't hit close.
 	# Floodlight: raiders in its glow are frightened all night long.
@@ -276,7 +285,7 @@ shader_type canvas_item;
 void vertex() {
 	vec2 uv = UV;
 	if (INSTANCE_CUSTOM.z > 0.5) { uv.x = 1.0 - uv.x; }
-	UV = (uv + INSTANCE_CUSTOM.xy) / vec2(6.0, 4.0);
+	UV = (uv + INSTANCE_CUSTOM.xy) / vec2(6.0, 5.0);
 }
 """
 	mat.shader = shader
@@ -676,6 +685,8 @@ func _add_raider(at: Vector2) -> void:
 	var t := 0
 	var acc := 0.0
 	for j: int in range(TYPE_WEIGHT.size()):
+		if j == 4 and night < 2:
+			continue
 		acc += TYPE_WEIGHT[j]
 		if roll <= acc:
 			t = j
@@ -771,6 +782,8 @@ func _step(from: int, to: int, dt: float) -> void:
 		elif fleeing[i] and c > RALLY_AT:
 			_set_fleeing(i, false)
 			flee_t[i] = 0.0
+		if not fleeing[i] and t >= 2:
+			_type_actions(i, t, b)
 		var cx := clampi(roundi(p.x), 0, w - 1)
 		var cy := clampi(roundi(p.y), 0, MAP_H - 1)
 		var dir: Vector2 = flows[_field_of(t, caution[i])][cx + cy * w]
@@ -782,6 +795,11 @@ func _step(from: int, to: int, dt: float) -> void:
 		elif dir != Vector2.ZERO:
 			var ahead := Vector2i(cx, cy) + Vector2i(dir.round())
 			if structures.has(ahead) and p.distance_squared_to(Vector2(ahead)) < 1.0:
+				if t == 4:
+					# Sapper: the charge goes off against the wall.
+					_sapper_blast(Vector2(ahead))
+					_kill(i, Vector2.ZERO, 2.0)
+					continue
 				_damage_structure(ahead, TYPE_DPS[t] * dt)
 				speed = 0.0
 		var push := Vector2.ZERO
@@ -1013,6 +1031,36 @@ func _update_catapults(delta: float) -> void:
 		bl["t"] = float(bl["t"]) + delta
 		if float(bl["t"]) > 0.6:
 			_blasts.erase(bl)
+
+
+func _sapper_blast(at: Vector2) -> void:
+	_blasts.append({"p": at, "t": 0.0, "r": SAPPER_RADIUS})
+	var c := Vector2i(at.round())
+	for dy: int in range(-2, 3):
+		for dx: int in range(-2, 3):
+			var q := c + Vector2i(dx, dy)
+			if structures.has(q) and Vector2(q).distance_to(at) <= SAPPER_RADIUS:
+				_damage_structure(q, SAPPER_DAMAGE)
+
+
+## Per-type extras in the sim step: snipers fire at buildings in range,
+## officers cancel part of the shock round them.
+func _type_actions(i: int, t: int, b: int) -> void:
+	if t == 2:
+		if _rng.randf() < SNIPER_CHANCE:
+			var p := pos[i]
+			for list: Array in [turrets, catapults]:
+				for st: Dictionary in list:
+					if p.distance_to(st["pos"]) <= SNIPER_RANGE and structures.has(st["cell"]):
+						_tracers.append({"a": p, "b": st["pos"], "t": 0.1, "color": Color("#ff5a3a")})
+						_damage_structure(st["cell"], SNIPER_DAMAGE)
+						return
+	elif t == 3:
+		for dy: int in [-2, -1, 0, 1, 2]:
+			for dx: int in [-2, -1, 0, 1, 2]:
+				var nb := b + dx + dy * _bw
+				if nb >= 0 and nb < shock.size():
+					shock[nb] *= 1.0 - OFFICER_CALM
 
 
 func _impact(at: Vector2) -> void:
@@ -1372,6 +1420,8 @@ Each night a horde walks in from the map edges and heads for the beacon (centre)
 [b]6[/b] Repair: restore a damaged building (the price shows by the cursor).   [b]7[/b] Sell: scrap back.
 Left-click places; hold and drag to build a line. Watch the red line bend as you build: lead the horde past your turrets.
 [b]Enter[/b] starts the night.
+
+[b]RAIDERS[/b]  [color=#c9b38a]grunt[/color] (the crowd)  [color=#d47a6a]brute[/color] (tough, smashes walls)  [color=#9fb27f]sniper[/color] (shoots your turrets from 5 tiles)  [color=#aab0bb]officer[/color] (calms the raiders round him: kill him first)  [color=#e39a52]sapper[/color] (from night 2: runs at a wall and blows it up)
 
 [b]NIGHT[/b]
 Turrets and your keeper (blue) fire on their own. Kills pay scrap and frighten nearby raiders; frightened ones turn pale, run for the edge and leave.

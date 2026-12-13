@@ -2,7 +2,7 @@ class_name PawnAtlas
 ## Builds the raider sprite atlas in code: colony-sim style pawns seen from
 ## above-front, a big round head over a rounded body, one dark outline round
 ## the whole figure and a soft shadow, no legs. 6 columns (walk 0-3, panic
-## 4-5) by 4 rows (grunt, brute, sniper, officer), CELL_W x CELL_H pixels each.
+## 4-5) by 5 rows (grunt, brute, sniper, officer, sapper), CELL_W x CELL_H pixels each.
 
 const CELL_W := 14
 const CELL_H := 16
@@ -15,13 +15,16 @@ const TYPES := [
 	{"body": Color("#9a4033"), "trim": Color("#6f2b22"), "bs": Vector2(4.8, 3.6), "skin": Color("#c99271"), "hat": Color(0, 0, 0, 0)},
 	{"body": Color("#5d7044"), "trim": Color("#45532f"), "bs": Vector2(3.4, 3.0), "skin": Color("#e6bb96"), "hat": Color("#45532f")},
 	{"body": Color("#3a3d45"), "trim": Color("#c0402f"), "bs": Vector2(3.9, 3.2), "skin": Color("#d8a47e"), "hat": Color("#25272d")},
+	# Sapper: orange vest with a dark stripe, carries a charge.
+	{"body": Color("#d0782c"), "trim": Color("#2b2b2b"), "bs": Vector2(3.7, 3.1), "skin": Color("#dcab86"), "hat": Color("#7a7f86")},
 ]
+const ROWS := 5
 
 
 static func build() -> ImageTexture:
-	var img := Image.create(CELL_W * 6, CELL_H * 4, false, Image.FORMAT_RGBA8)
+	var img := Image.create(CELL_W * 6, CELL_H * ROWS, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
-	for row: int in range(4):
+	for row: int in range(ROWS):
 		for col: int in range(6):
 			var cell := _pawn(TYPES[row], col)
 			img.blit_rect(cell, Rect2i(0, 0, CELL_W, CELL_H), Vector2i(col * CELL_W, row * CELL_H))

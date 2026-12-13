@@ -13,11 +13,12 @@ extends Node2D
 const TILE := TopdownMap.TILE
 const ColonyMapScript := preload("res://game/rts/colony_map.gd")
 const PawnAtlasScript := preload("res://game/rts/pawn_atlas.gd")
+const FlowPlannerScript := preload("res://core/flow_planner.gd")
 const INK := Color("#1d1a17")
 const MAP_W := 96
 const MAP_H := 64
 const NIGHTS := 5
-const WAVE_SIZE: Array[int] = [400, 900, 1800, 3200, 5000]
+const WAVE_SIZE: Array[int] = [500, 2000, 4000, 6500, 9500]
 const WAVE_SECONDS := 40.0     # how long a night's spawning lasts
 const SPAWN_POINTS: Array[int] = [2, 2, 3, 3, 4]
 const CAPACITY := 10000
@@ -37,14 +38,23 @@ const PANIC_AT := 0.25
 const RALLY_AT := 0.6
 const ZOOM_LEVELS: Array[float] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0]
 # Raider types: grunt, brute, sniper, officer (rows of art/horde.png).
-const TYPE_WEIGHT := [0.86, 0.07, 0.05, 0.02]
-const TYPE_FEAR := [1.0, 0.4, 1.2, 0.6]
-const TYPE_HP := [1, 5, 1, 3]
-const TYPE_SCRAP := [0.15, 0.8, 0.4, 1.5]
-const DAWN_SCRAP := 50         # paid at dawn, plus 20 per night survived
-const TYPE_FIELD := [0, 1, 0, 0]
-const FIELD_BREAK_MULT := [1.0, 0.25]
-const TYPE_DPS := [1.0, 4.0, 0.5, 1.0]
+# Raider types: grunt, brute, sniper, officer, sapper (rows of the pawn atlas).
+# Snipers shoot buildings from range; officers steady the crowd round them;
+# sappers head for walls and blow themselves up against them (from night 2).
+const TYPE_WEIGHT := [0.84, 0.07, 0.05, 0.02, 0.02]
+const TYPE_FEAR := [1.0, 0.4, 1.2, 0.3, 0.8]
+const TYPE_HP := [1, 5, 1, 3, 2]
+const TYPE_SCRAP := [0.25, 1.2, 0.6, 2.0, 1.0]
+const SNIPER_RANGE := 5.0
+const SNIPER_DAMAGE := 4.0
+const SNIPER_CHANCE := 0.08      # per sim step: chance a sniper takes a shot
+const OFFICER_CALM := 0.6        # share of the shock an officer cancels round him
+const SAPPER_DAMAGE := 70.0
+const SAPPER_RADIUS := 1.6
+const DAWN_SCRAP := 120        # paid at dawn, plus 40 per night survived
+const TYPE_FIELD := [0, 1, 0, 0, 2]
+const FIELD_BREAK_MULT := [1.0, 0.25, 0.03]
+const TYPE_DPS := [1.0, 4.0, 0.5, 1.0, 0.0]
 const BREAK_COST := 0.4
 const REPATH_SECONDS := 1.5
 # Personality: each raider gets a caution score from -5 (reckless) to +5
@@ -52,11 +62,11 @@ const REPATH_SECONDS := 1.5
 # danger, and how easily they scare. Raiders share one flow field per
 # (break group, caution band), re-planned all night as the danger map changes.
 const CAUTION_BANDS := [-5, -2, 2, 5]      # band edges: reckless, steady, careful
-const BAND_DANGER_WEIGHT := [0.0, 2.0, 8.0]
+const BAND_DANGER_WEIGHT := [0.5, 4.0, 12.0]
 const CAUTION_FEAR := 0.08                 # fear multiplier per caution point
-const DANGER_PER_DEATH := 1.0
+const DANGER_PER_DEATH := 2.5
 const DANGER_PER_SHOT := 0.15              # cells a shooter fires into get warier
-const DANGER_DECAY := 0.92                 # per second
+const DANGER_DECAY := 0.96                 # per second (half-life ~17 s)
 const REPLAN_FRAMES := 12
 # Ragdolls: the killing shot throws the body back and up; it spins, bounces,
 # slides to a stop lying down, stays a while and fades.
@@ -65,16 +75,22 @@ const CORPSE_STAY := 12.0
 const GRAVITY := 30.0           # tiles / s^2, on the fake height axis
 const KNOCKBACK := 0.35         # tiles a non-lethal hit shoves a raider                  # one field re-planned every this many frames
 const BEACON_HP := 100
-const START_SCRAP := 60
+const START_SCRAP := 200
 # Buildables: cost, HP; turrets also range (tiles) and shots per second.
 const BUILD := {
-	"wall": {"cost": 5, "hp": 40.0},
-	"turret": {"cost": 30, "hp": 60.0, "range": 6.0, "rate": 2.5},
+	"wall": {"cost": 2, "hp": 40.0},
+	"turret": {"cost": 40, "hp": 60.0, "range": 6.0, "rate": 2.0},
 	# Lobs a boulder at the thickest crowd in range; everything near the impact
 	# dies and is thrown outward. Slow, can't hit close.
+	# Floodlight: raiders in its glow are frightened all night long.
+	"light": {"cost": 40, "hp": 30.0, "radius": 4.5, "fear": 0.35},
+	# Mine: hidden in the ground (raiders don't see it, so it doesn't block),
+	# goes off once when a raider steps on it.
+	"mine": {"cost": 15, "radius": 1.3},
 	"catapult": {"cost": 60, "hp": 50.0, "range": 14.0, "min_range": 3.0, "rate": 0.35, "radius": 1.6, "flight": 1.1},
 }
 const SCARE_COOLDOWN := 8.0
+const REPAIR_SHARE := 0.6       # repairing costs this share of the price of the missing HP
 const SCATTER_SECONDS := 25.0  # a raider who keeps fleeing this long fades away
 const FADE := 0.6               # seconds to fade in at spawn and out when scattering
 
@@ -99,7 +115,7 @@ var dens := PackedInt32Array()
 var fear := PackedInt32Array()
 var shock := PackedFloat32Array()
 var flows: Array[PackedVector2Array] = []
-var danger := PackedFloat32Array()      # per cell, from deaths and gunfire, decays
+var planner: RefCounted                 # FlowPlanner: routes, danger map, flee field
 var caution := PackedByteArray()        # per raider: caution score + 5 (0..10)
 var _replan_next := 0
 var _replan_wait := 0
@@ -121,6 +137,9 @@ var dist := PackedInt32Array()
 var structures := {}
 var turrets: Array[Dictionary] = []
 var catapults: Array[Dictionary] = []
+var lights: Array[Vector2i] = []
+var mines := {}                          # cell -> true
+var _light_t := 0.0
 var _boulders: Array[Dictionary] = []   # {from, to, t, dur}
 var _blasts: Array[Dictionary] = []     # {p, t}: dust rings
 var keeper := {}
@@ -142,7 +161,6 @@ var _bw := 0
 var _slice := 0
 var _frame := 0
 var _night_time := 0.0
-var _nbr := PackedInt32Array()
 var _structure_levels := {}
 var _repath_timer := 0.0
 var _repath_dirty := false
@@ -162,6 +180,8 @@ var _dragging := false
 var _rng := RandomNumberGenerator.new()
 var _keeper_path: Array[Vector2i] = []
 var _hover := Vector2i(-1, -1)
+var _painting := false
+var _paint_last := Vector2i.ZERO
 var _note := ""
 var _note_t := 0.0
 var _help: PanelContainer
@@ -193,10 +213,11 @@ func _new_game() -> void:
 	map.structures = structures
 	turrets.clear()
 	catapults.clear()
+	lights.clear()
+	mines.clear()
 	_boulders.clear()
 	_blasts.clear()
-	_nbr = PackedInt32Array()
-	danger = PackedFloat32Array()
+	planner = null
 	if c_t.size() == CORPSE_MAX:
 		c_t.fill(-1.0)
 	_splats.clear()
@@ -263,7 +284,7 @@ shader_type canvas_item;
 void vertex() {
 	vec2 uv = UV;
 	if (INSTANCE_CUSTOM.z > 0.5) { uv.x = 1.0 - uv.x; }
-	UV = (uv + INSTANCE_CUSTOM.xy) / vec2(6.0, 4.0);
+	UV = (uv + INSTANCE_CUSTOM.xy) / vec2(6.0, 5.0);
 }
 """
 	mat.shader = shader
@@ -293,84 +314,8 @@ void vertex() {
 
 # --- Flow fields -------------------------------------------------------------------
 
-func _steps(cell: Vector2i) -> Array[Vector2i]:
-	var result: Array[Vector2i] = []
-	for dir: Vector2i in TileGrid.DIRS:
-		var next := cell + dir
-		if not _traversable(next):
-			continue
-		if dir.x != 0 and dir.y != 0:
-			if not _traversable(cell + Vector2i(dir.x, 0)) or not _traversable(cell + Vector2i(0, dir.y)):
-				continue
-		result.append(next)
-	return result
-
-
 func _traversable(c: Vector2i) -> bool:
-	return grid.in_bounds(c) and (grid.is_passable(c) or structures.has(c))
-
-
-## Static neighbour table, 8 slots per cell. Building never changes it, since
-## structures stay steppable (breakable). Also the plain distance to the
-## beacon and the edge cells raiders can enter from.
-func _build_static() -> void:
-	var count := grid.cell_count()
-	_nbr.resize(count * 8)
-	_nbr.fill(-1)
-	for i: int in range(count):
-		var cell := grid.cell_at_index(i)
-		if not _traversable(cell):
-			continue
-		var k := 0
-		for next: Vector2i in _steps(cell):
-			_nbr[i * 8 + k] = grid.index_of(next)
-			k += 1
-	dist.resize(count)
-	dist.fill(-1)
-	var queue := PackedInt32Array([grid.index_of(map.beacon)])
-	dist[queue[0]] = 0
-	var head := 0
-	while head < queue.size():
-		var i := queue[head]
-		head += 1
-		for k: int in range(8):
-			var j := _nbr[i * 8 + k]
-			if j >= 0 and dist[j] < 0:
-				dist[j] = dist[i] + 1
-				queue.append(j)
-	_edge_cells.clear()
-	for i: int in range(count):
-		var c := grid.cell_at_index(i)
-		if dist[i] > 0 and grid.is_edge(c) and grid.is_passable(c):
-			_edge_cells.append(c)
-	# Fleeing raiders run downhill on the distance to the nearest edge.
-	var edge_d := PackedInt32Array()
-	edge_d.resize(count)
-	edge_d.fill(-1)
-	var q := PackedInt32Array()
-	for c: Vector2i in _edge_cells:
-		edge_d[grid.index_of(c)] = 0
-		q.append(grid.index_of(c))
-	head = 0
-	while head < q.size():
-		var i := q[head]
-		head += 1
-		for k: int in range(8):
-			var j := _nbr[i * 8 + k]
-			if j >= 0 and edge_d[j] < 0:
-				edge_d[j] = edge_d[i] + 1
-				q.append(j)
-	flee_field.resize(count)
-	var w := grid.width
-	for i: int in range(count):
-		flee_field[i] = Vector2.ZERO
-		if edge_d[i] <= 0:
-			continue
-		for k: int in range(8):
-			var j := _nbr[i * 8 + k]
-			if j >= 0 and edge_d[j] >= 0 and edge_d[j] < edge_d[i]:
-				flee_field[i] = Vector2(j % w - i % w, j / w - i / w).normalized()
-				break
+	return planner.traversable(c)
 
 
 func _field_of(t: int, caution_value: int) -> int:
@@ -379,14 +324,17 @@ func _field_of(t: int, caution_value: int) -> int:
 	return TYPE_FIELD[t] * BAND_DANGER_WEIGHT.size() + band
 
 
-## Every field from scratch (on building or a new game).
+## Every field from scratch (on building or a new game). Routing lives in
+## core/flow_planner.gd (tested); this keeps it fed with the structures.
 func _build_flow() -> void:
-	var count := grid.cell_count()
-	if _nbr.size() != count * 8:
-		_build_static()
-	if danger.size() != count:
-		danger.resize(count)
-		danger.fill(0.0)
+	if planner == null:
+		var hp_of := {}
+		for c: Vector2i in structures:
+			hp_of[c] = float(structures[c]["hp"])
+		planner = FlowPlannerScript.new(grid, map.beacon, hp_of)
+		dist = planner.dist
+		flee_field = planner.flee
+		_edge_cells = planner.edge_cells
 	var fields := FIELD_BREAK_MULT.size() * BAND_DANGER_WEIGHT.size()
 	if flows.size() != fields:
 		flows.resize(fields)
@@ -398,51 +346,20 @@ func _build_flow() -> void:
 		_structure_levels[c] = _hp_level(c)
 
 
-## Dijkstra from the beacon for one (break group, caution band). Entering a
-## cell costs 1, plus a structure's remaining HP times the group's willingness
-## to break things (strong walls get walked round, weak ones broken), plus the
-## cell's danger times the band's caution (careful raiders detour round kill
-## zones, reckless ones charge straight through).
+## One (break group, caution band) field: strong walls get walked round and
+## weak ones broken (brutes and sappers sooner); careful raiders detour round
+## danger, reckless ones charge straight through.
 func _plan_field(f: int) -> void:
-	var count := grid.cell_count()
-	var w := grid.width
 	var bands := BAND_DANGER_WEIGHT.size()
-	var break_mult: float = FIELD_BREAK_MULT[f / bands]
-	var dw: float = BAND_DANGER_WEIGHT[f % bands]
-	var enter := PackedFloat32Array()
-	enter.resize(count)
-	enter.fill(1.0)
-	if dw > 0.0:
-		for i: int in range(count):
-			if danger[i] > 0.05:
-				enter[i] += danger[i] * dw
+	var hp_of := {}
 	for c: Vector2i in structures:
-		enter[grid.index_of(c)] += float(structures[c]["hp"]) * BREAK_COST * break_mult
-	var cost := _dijkstra(enter)
-	var field := PackedVector2Array()
-	field.resize(count)
-	for i: int in range(count):
-		if cost[i] <= 0.0 or cost[i] == INF:
-			continue
-		var best := -1
-		var best_c := INF
-		for k: int in range(8):
-			var j := _nbr[i * 8 + k]
-			if j >= 0 and cost[j] + enter[j] < best_c:
-				best_c = cost[j] + enter[j]
-				best = j
-		if best >= 0:
-			field[i] = Vector2(best % w - i % w, best / w - i / w).normalized()
-	flows[f] = field
+		hp_of[c] = float(structures[c]["hp"])
+	planner.structure_hp = hp_of
+	flows[f] = planner.plan(BREAK_COST * float(FIELD_BREAK_MULT[f / bands]), float(BAND_DANGER_WEIGHT[f % bands]))
 
 
 func _add_danger(at: Vector2, amount: float, radius: int) -> void:
-	var c := Vector2i(at.round())
-	for dy: int in range(-radius, radius + 1):
-		for dx: int in range(-radius, radius + 1):
-			var q := c + Vector2i(dx, dy)
-			if grid.in_bounds(q):
-				danger[grid.index_of(q)] += amount / (1.0 + dx * dx + dy * dy)
+	planner.add_danger(at, amount, radius)
 
 
 func _hp_level(c: Vector2i) -> int:
@@ -456,62 +373,11 @@ func _fields_stale() -> bool:
 	return false
 
 
-func _dijkstra(enter: PackedFloat32Array) -> PackedFloat32Array:
-	var count := grid.cell_count()
-	var cost := PackedFloat32Array()
-	cost.resize(count)
-	cost.fill(INF)
-	var hc := PackedFloat32Array()
-	var hi := PackedInt32Array()
-	var start := grid.index_of(map.beacon)
-	cost[start] = 0.0
-	hc.append(0.0)
-	hi.append(start)
-	while hc.size() > 0:
-		var c0 := hc[0]
-		var i0 := hi[0]
-		var last := hc.size() - 1
-		hc[0] = hc[last]
-		hi[0] = hi[last]
-		hc.resize(last)
-		hi.resize(last)
-		var k := 0
-		while true:
-			var l := 2 * k + 1
-			if l >= last:
-				break
-			var m := l
-			if l + 1 < last and hc[l + 1] < hc[l]:
-				m = l + 1
-			if hc[m] >= hc[k]:
-				break
-			var tc := hc[k]; hc[k] = hc[m]; hc[m] = tc
-			var ti := hi[k]; hi[k] = hi[m]; hi[m] = ti
-			k = m
-		if c0 > cost[i0]:
-			continue
-		var nc := c0 + enter[i0]
-		for s8: int in range(8):
-			var ni := _nbr[i0 * 8 + s8]
-			if ni < 0 or nc >= cost[ni]:
-				continue
-			cost[ni] = nc
-			hc.append(nc)
-			hi.append(ni)
-			var j := hc.size() - 1
-			while j > 0:
-				var parent := (j - 1) / 2
-				if hc[parent] <= hc[j]:
-					break
-				var tc := hc[j]; hc[j] = hc[parent]; hc[parent] = tc
-				var ti := hi[j]; hi[j] = hi[parent]; hi[parent] = ti
-				j = parent
-	return cost
-
-
 # --- Structures and building -------------------------------------------------------
 
 func can_place(what: String, c: Vector2i) -> bool:
+	if what == "mine" and mines.has(c):
+		return false
 	return (phase == "day" and grid.in_bounds(c) and grid.get_terrain(c) == TileGrid.Terrain.OPEN
 		and TileGrid.distance(c, map.beacon) > 1 and scrap >= float(BUILD[what]["cost"])
 		and Vector2i(Vector2(keeper["pos"]).round()) != c)
@@ -519,11 +385,18 @@ func can_place(what: String, c: Vector2i) -> bool:
 
 func _place(what: String, c: Vector2i, free: bool = false) -> void:
 	var spec: Dictionary = BUILD[what]
+	if what == "mine":
+		mines[c] = true
+		if not free:
+			scrap -= int(spec["cost"])
+		return
 	grid.set_terrain(c, TileGrid.Terrain.WALL)
 	structures[c] = {"kind": what, "hp": spec["hp"], "max_hp": spec["hp"]}
 	if what == "turret":
 		turrets.append({"pos": Vector2(c), "cell": c, "range": spec["range"], "rate": spec["rate"],
 			"cooldown": 0.0, "target": -1, "best": 1e9})
+	if what == "light":
+		lights.append(c)
 	if what == "catapult":
 		catapults.append({"pos": Vector2(c), "cell": c, "cooldown": 1.0, "arm": 0.0})
 	if not free:
@@ -532,8 +405,30 @@ func _place(what: String, c: Vector2i, free: bool = false) -> void:
 	map.queue_redraw()
 
 
+func repair_cost(c: Vector2i) -> int:
+	if not structures.has(c):
+		return 0
+	var st: Dictionary = structures[c]
+	var missing := 1.0 - float(st["hp"]) / float(st["max_hp"])
+	return ceili(float(BUILD[st["kind"]]["cost"]) * missing * REPAIR_SHARE)
+
+
+## Repairing by day: pay for the missing HP, cheaper than rebuilding.
+func _repair(c: Vector2i) -> void:
+	var cost := repair_cost(c)
+	if phase != "day" or cost <= 0 or scrap < cost:
+		return
+	scrap -= cost
+	structures[c]["hp"] = structures[c]["max_hp"]
+	_repath_dirty = true
+
+
 ## Selling by day refunds the cost, scaled by how damaged it is.
 func _sell(c: Vector2i) -> void:
+	if phase == "day" and mines.has(c):
+		mines.erase(c)
+		scrap += int(BUILD["mine"]["cost"])
+		return
 	if phase != "day" or not structures.has(c):
 		return
 	var st: Dictionary = structures[c]
@@ -550,6 +445,7 @@ func _remove_structure(c: Vector2i) -> void:
 	for t: Dictionary in catapults.duplicate():
 		if t["cell"] == c:
 			catapults.erase(t)
+	lights.erase(c)
 	_repath_dirty = true
 	map.queue_redraw()
 
@@ -585,7 +481,7 @@ func _start_night() -> void:
 	if phase != "day":
 		return
 	phase = "night"
-	danger.fill(0.0)
+	planner.clear_danger()
 	to_spawn = WAVE_SIZE[night - 1]
 	_spawn_acc = 0.0
 	scare_cooldown = 0.0
@@ -598,7 +494,7 @@ func _end_night() -> void:
 		phase = "won"
 		_say("The ship landed. You held all %d nights! Press N for a new game." % NIGHTS)
 	else:
-		var pay := DAWN_SCRAP + 20 * night
+		var pay := DAWN_SCRAP + 40 * night
 		scrap += pay
 		night += 1
 		phase = "day"
@@ -629,6 +525,8 @@ func _add_raider(at: Vector2) -> void:
 	var t := 0
 	var acc := 0.0
 	for j: int in range(TYPE_WEIGHT.size()):
+		if j == 4 and night < 2:
+			continue
 		acc += TYPE_WEIGHT[j]
 		if roll <= acc:
 			t = j
@@ -637,7 +535,7 @@ func _add_raider(at: Vector2) -> void:
 	hp[i] = TYPE_HP[t]
 	courage[i] = _rng.randf_range(0.7, 1.0)
 	# Caution: a rough bell curve over -5..+5, so most are near 0.
-	caution[i] = clampi(5 + _rng.randi_range(-3, 3) + _rng.randi_range(-2, 2), 0, 10)
+	caution[i] = clampi(6 + _rng.randi_range(-3, 3) + _rng.randi_range(-2, 2), 0, 10)
 	fleeing[i] = 0
 	flee_t[i] = 0.0
 	born[i] = _night_time
@@ -724,6 +622,8 @@ func _step(from: int, to: int, dt: float) -> void:
 		elif fleeing[i] and c > RALLY_AT:
 			_set_fleeing(i, false)
 			flee_t[i] = 0.0
+		if not fleeing[i] and t >= 2:
+			_type_actions(i, t, b)
 		var cx := clampi(roundi(p.x), 0, w - 1)
 		var cy := clampi(roundi(p.y), 0, MAP_H - 1)
 		var dir: Vector2 = flows[_field_of(t, caution[i])][cx + cy * w]
@@ -735,6 +635,11 @@ func _step(from: int, to: int, dt: float) -> void:
 		elif dir != Vector2.ZERO:
 			var ahead := Vector2i(cx, cy) + Vector2i(dir.round())
 			if structures.has(ahead) and p.distance_squared_to(Vector2(ahead)) < 1.0:
+				if t == 4:
+					# Sapper: the charge goes off against the wall.
+					_sapper_blast(Vector2(ahead))
+					_kill(i, Vector2.ZERO, 2.0)
+					continue
 				_damage_structure(ahead, TYPE_DPS[t] * dt)
 				speed = 0.0
 		var push := Vector2.ZERO
@@ -752,6 +657,11 @@ func _step(from: int, to: int, dt: float) -> void:
 				np = p
 		var ncx := clampi(roundi(np.x), 0, w - 1)
 		var ncy := clampi(roundi(np.y), 0, MAP_H - 1)
+		if mines.has(Vector2i(ncx, ncy)):
+			mines.erase(Vector2i(ncx, ncy))
+			_relocate(i, np)
+			_explode(Vector2(ncx, ncy), float(BUILD["mine"]["radius"]), 2.0)
+			continue
 		if not fleeing[i] and Vector2i(ncx, ncy) == map.beacon:
 			beacon_hp -= 1
 			_remove_raider(i)
@@ -906,6 +816,25 @@ func _kill(i: int, push_dir: Vector2 = Vector2.ZERO, blast: float = 1.0) -> void
 
 ## Catapults: when loaded, aim at the raider in range standing in the densest
 ## crowd (from a sample), and lob a boulder that lands after `flight` seconds.
+func _update_lights(delta: float) -> void:
+	_light_t += delta
+	if _light_t < 0.5:
+		return
+	_light_t -= 0.5
+	var spec: Dictionary = BUILD["light"]
+	var r: float = spec["radius"]
+	var steps := ceili(r / BUCKET)
+	for c: Vector2i in lights:
+		var at := Vector2(c)
+		for iy: int in range(-steps, steps + 1):
+			for ix: int in range(-steps, steps + 1):
+				var off := Vector2(ix, iy) * BUCKET
+				if off.length_squared() <= r * r:
+					var b := _bucket(at + off)
+					if b >= 0 and b < shock.size() and dens[b] > 0:
+						shock[b] += float(spec["fear"])
+
+
 func _update_catapults(delta: float) -> void:
 	var spec: Dictionary = BUILD["catapult"]
 	for cat: Dictionary in catapults:
@@ -944,9 +873,43 @@ func _update_catapults(delta: float) -> void:
 			_blasts.erase(bl)
 
 
+func _sapper_blast(at: Vector2) -> void:
+	_blasts.append({"p": at, "t": 0.0, "r": SAPPER_RADIUS})
+	var c := Vector2i(at.round())
+	for dy: int in range(-2, 3):
+		for dx: int in range(-2, 3):
+			var q := c + Vector2i(dx, dy)
+			if structures.has(q) and Vector2(q).distance_to(at) <= SAPPER_RADIUS:
+				_damage_structure(q, SAPPER_DAMAGE)
+
+
+## Per-type extras in the sim step: snipers fire at buildings in range,
+## officers cancel part of the shock round them.
+func _type_actions(i: int, t: int, b: int) -> void:
+	if t == 2:
+		if _rng.randf() < SNIPER_CHANCE:
+			var p := pos[i]
+			for list: Array in [turrets, catapults]:
+				for st: Dictionary in list:
+					if p.distance_to(st["pos"]) <= SNIPER_RANGE and structures.has(st["cell"]):
+						_tracers.append({"a": p, "b": st["pos"], "t": 0.1, "color": Color("#ff5a3a")})
+						_damage_structure(st["cell"], SNIPER_DAMAGE)
+						return
+	elif t == 3:
+		for dy: int in [-2, -1, 0, 1, 2]:
+			for dx: int in [-2, -1, 0, 1, 2]:
+				var nb := b + dx + dy * _bw
+				if nb >= 0 and nb < shock.size():
+					shock[nb] *= 1.0 - OFFICER_CALM
+
+
 func _impact(at: Vector2) -> void:
-	var r: float = BUILD["catapult"]["radius"]
-	_blasts.append({"p": at, "t": 0.0})
+	_explode(at, float(BUILD["catapult"]["radius"]), 1.0)
+
+
+## Everything within r dies and is thrown outward; the crowd around panics.
+func _explode(at: Vector2, r: float, extra: float) -> void:
+	_blasts.append({"p": at, "t": 0.0, "r": r})
 	_splats.append({"p": at, "t": CORPSE_STAY})
 	_scare(at, r * 2.5, true)
 	var victims: Array[int] = []
@@ -958,7 +921,7 @@ func _impact(at: Vector2) -> void:
 	for i: int in victims:
 		var off := pos[i] - at
 		var closeness := 1.0 - off.length() / r
-		_kill(i, off.normalized() if off.length() > 0.05 else Vector2.from_angle(_rng.randf() * TAU), 1.5 + 2.5 * closeness)
+		_kill(i, off.normalized() if off.length() > 0.05 else Vector2.from_angle(_rng.randf() * TAU), (1.5 + 2.5 * closeness) * extra)
 
 
 ## The keeper's shout: a burst of fear where you click (night, on a cooldown).
@@ -1023,8 +986,7 @@ func _night_frame(delta: float) -> void:
 	_danger_decay_t += delta
 	if _danger_decay_t >= 1.0:
 		_danger_decay_t -= 1.0
-		for k: int in range(danger.size()):
-			danger[k] *= DANGER_DECAY
+		planner.decay_danger(DANGER_DECAY)
 	if _repath_dirty:
 		_build_flow()
 	else:
@@ -1039,6 +1001,7 @@ func _night_frame(delta: float) -> void:
 		_shoot(s, delta, Color("#ffe27a"))
 	_shoot(keeper, delta, Color("#9fd0ff"))
 	_update_catapults(delta)
+	_update_lights(delta)
 	_update_corpses(delta)
 	for f: Dictionary in _tracers:
 		f["t"] = float(f["t"]) - delta
@@ -1087,8 +1050,9 @@ func _draw_fx() -> void:
 	var blink := 0.5 + 0.5 * sin(map.time * 3.0)
 	_fx.draw_circle(bp, 3.0, Color("#ffd23a", 0.6 + 0.4 * blink))
 	_fx.draw_circle(bp, 14.0, Color("#ffd23a", 0.10 * blink))
-	if phase == "night" and danger.size() == grid.cell_count():
+	if phase == "night" and planner != null:
 		# Where the horde has learned it's dangerous: careful raiders avoid it.
+		var danger: PackedFloat32Array = planner.danger
 		for i: int in range(danger.size()):
 			if danger[i] > 0.4:
 				var dc := grid.cell_at_index(i)
@@ -1111,6 +1075,25 @@ func _draw_fx() -> void:
 		_fx.draw_line(p, tip - Vector2.from_angle(aim), Color("#4a4e54"), 2.0)
 		_fx.draw_circle(p, 4.5, INK)
 		_fx.draw_circle(p, 3.5, Color("#5b6067"))
+	for c: Vector2i in lights:
+		var p := Vector2(c) * TILE + Vector2(8, 8)
+		var lr := float(BUILD["light"]["radius"]) * TILE
+		if phase == "night":
+			var flick := 0.9 + 0.1 * sin(map.time * 13.0 + c.x)
+			_fx.draw_circle(p, lr, Color(1.0, 0.92, 0.6, 0.10 * flick))
+			_fx.draw_circle(p, lr * 0.6, Color(1.0, 0.92, 0.6, 0.08 * flick))
+		else:
+			_fx.draw_arc(p, lr, 0.0, TAU, 48, Color(0.6, 0.5, 0.1, 0.3), 1.0)
+		_fx.draw_rect(Rect2(p - Vector2(6, 6), Vector2(12, 12)), INK)
+		_fx.draw_rect(Rect2(p - Vector2(4, 4), Vector2(8, 8)), Color("#6c7177"))
+		_fx.draw_circle(p, 3.5, INK)
+		_fx.draw_circle(p, 2.5, Color("#ffe9a0"))
+	for c: Vector2i in mines:
+		var p := Vector2(c) * TILE + Vector2(8, 8)
+		_fx.draw_circle(p, 3.0, INK)
+		_fx.draw_circle(p, 2.0, Color("#5b5348"))
+		if fmod(map.time, 1.0) < 0.5:
+			_fx.draw_rect(Rect2(p - Vector2(0.5, 0.5), Vector2(1, 1)), Color("#ff4a2f"))
 	for cat: Dictionary in catapults:
 		var p: Vector2 = cat["pos"] * TILE + Vector2(8, 8)
 		if phase == "day":
@@ -1137,7 +1120,7 @@ func _draw_fx() -> void:
 	for bl: Dictionary in _blasts:
 		var p: Vector2 = Vector2(bl["p"]) * TILE + Vector2(8, 8)
 		var f := float(bl["t"]) / 0.6
-		var rr := float(BUILD["catapult"]["radius"]) * TILE * (0.4 + f)
+		var rr := float(bl.get("r", 1.6)) * TILE * (0.4 + f)
 		_fx.draw_circle(p, rr, Color(0.75, 0.7, 0.62, 0.45 * (1.0 - f)))
 		_fx.draw_arc(p, rr, 0.0, TAU, 32, Color(0.95, 0.9, 0.8, 0.8 * (1.0 - f)), 2.0)
 	for c: Vector2i in structures:
@@ -1179,7 +1162,19 @@ func _draw_fx() -> void:
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#ffe0d0"))
 		if grid.in_bounds(_hover):
 			var r := Rect2(Vector2(_hover) * TILE, Vector2(TILE, TILE))
-			var ok := can_place(tool, _hover) if tool != "sell" else structures.has(_hover)
+			var ok := false
+			match tool:
+				"sell":
+					ok = structures.has(_hover) or mines.has(_hover)
+				"repair":
+					ok = repair_cost(_hover) > 0 and scrap >= repair_cost(_hover)
+				_:
+					ok = can_place(tool, _hover)
+			if tool == "repair" and repair_cost(_hover) > 0:
+				_fx.draw_string(ThemeDB.fallback_font, Vector2(_hover) * TILE + Vector2(16, -2), "%d" % repair_cost(_hover),
+					HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.WHITE)
+			if tool == "light" and ok:
+				_fx.draw_arc(Vector2(_hover) * TILE + Vector2(8, 8), float(BUILD["light"]["radius"]) * TILE, 0.0, TAU, 48, Color(1, 1, 0.7, 0.4), 1.0)
 			_fx.draw_rect(r, Color(1, 1, 1, 0.8) if ok else Color(1, 0.3, 0.2, 0.8), false, 1.0)
 			if (tool == "turret" or tool == "catapult") and ok:
 				_fx.draw_arc(r.get_center(), float(BUILD[tool]["range"]) * TILE, 0.0, TAU, 96, Color(1, 1, 1, 0.3), 1.0)
@@ -1217,6 +1212,9 @@ func _build_ui() -> void:
 		["wall", "Wall %d" % BUILD["wall"]["cost"], _set_tool.bind("wall")],
 		["turret", "Turret %d" % BUILD["turret"]["cost"], _set_tool.bind("turret")],
 		["catapult", "Catapult %d" % BUILD["catapult"]["cost"], _set_tool.bind("catapult")],
+		["light", "Light %d" % BUILD["light"]["cost"], _set_tool.bind("light")],
+		["mine", "Mine %d" % BUILD["mine"]["cost"], _set_tool.bind("mine")],
+		["repair", "Repair", _set_tool.bind("repair")],
 		["sell", "Sell", _set_tool.bind("sell")],
 		["start", "Start night", _start_night],
 		["pause", "Pause", _toggle_pause],
@@ -1231,7 +1229,7 @@ func _build_ui() -> void:
 		b.pressed.connect(spec[2])
 		bar.add_child(b)
 		_buttons[spec[0]] = b
-	for t: String in ["wall", "turret", "catapult", "sell"]:
+	for t: String in ["wall", "turret", "catapult", "light", "mine", "repair", "sell"]:
 		_buttons[t].toggle_mode = true
 	_help = _make_help_card()
 	layer.add_child(_help)
@@ -1250,16 +1248,20 @@ func _build_ui() -> void:
 
 
 const HELP_TEXT := """[b]HOLD THE BEACON FOR 5 NIGHTS[/b]
-Each night a horde walks in from the map edges and heads for the beacon (centre). Every raider that touches it takes 1 HP. At 0 you lose.
+A rescue ship is coming, guided by your beacon. It lands after the fifth night. Each night a horde walks in from the map edges and heads for the beacon (centre). Every raider that touches it takes 1 HP. At 0 you lose.
 
 [b]DAY[/b]  (time is stopped, take your time)
 [color=#ff9a80]Red markers[/color] = where tonight's horde comes from. [color=#ff9a80]Red line[/color] = the route it will walk.
-[b]1[/b] Wall (5 scrap): blocks the way. The horde walks round it, or breaks it if the detour is long.
+[b]1[/b] Wall (2 scrap): blocks the way. The horde walks round it, or breaks it if the detour is long.
 [b]2[/b] Turret (30): shoots on its own at anything in its circle.
 [b]3[/b] Catapult (60): lobs a boulder into the thickest crowd in its big circle and sends bodies flying. Slow, and can't hit close (inner red ring).
-[b]4[/b] Sell: get scrap back (less if damaged).
-Left-click places. Watch the red line bend as you build: lead the horde past your turrets.
+[b]4[/b] Floodlight (40): raiders in its glow keep getting frightened.
+[b]5[/b] Mine (15): hidden; blows up the first raider to step on it, and its friends.
+[b]6[/b] Repair: restore a damaged building (the price shows by the cursor).   [b]7[/b] Sell: scrap back.
+Left-click places; hold and drag to build a line. Watch the red line bend as you build: lead the horde past your turrets.
 [b]Enter[/b] starts the night.
+
+[b]RAIDERS[/b]  [color=#c9b38a]grunt[/color] (the crowd)  [color=#d47a6a]brute[/color] (tough, smashes walls)  [color=#9fb27f]sniper[/color] (shoots your turrets from 5 tiles)  [color=#aab0bb]officer[/color] (calms the raiders round him: kill him first)  [color=#e39a52]sapper[/color] (from night 2: runs at a wall and blows it up)
 
 [b]NIGHT[/b]
 Turrets and your keeper (blue) fire on their own. Kills pay scrap and frighten nearby raiders; frightened ones turn pale, run for the edge and leave.
@@ -1328,9 +1330,9 @@ func _refresh_ui() -> void:
 	if cm != null and cm.show_grid != day:
 		cm.show_grid = day
 		cm.queue_redraw()
-	for t: String in ["wall", "turret", "catapult", "sell", "start"]:
+	for t: String in ["wall", "turret", "catapult", "light", "mine", "repair", "sell", "start"]:
 		_buttons[t].visible = day
-	for t: String in ["wall", "turret", "catapult", "sell"]:
+	for t: String in ["wall", "turret", "catapult", "light", "mine", "repair", "sell"]:
 		_buttons[t].button_pressed = tool == t
 	_buttons["start"].text = "Start night %d" % night
 	_buttons["pause"].visible = phase == "night"
@@ -1340,7 +1342,8 @@ func _refresh_ui() -> void:
 
 
 func _refresh_hud() -> void:
-	var t := "Night %d/%d   Scrap %d   Beacon %d/%d" % [night, NIGHTS, floori(scrap), maxi(0, beacon_hp), BEACON_HP]
+	var left := NIGHTS - night + (0 if phase == "night" else 1)
+	var t := "Night %d/%d   Ship lands in %d night%s   Scrap %d   Beacon %d/%d" % [night, NIGHTS, left, "" if left == 1 else "s", floori(scrap), maxi(0, beacon_hp), BEACON_HP]
 	if phase == "night":
 		var scared := 0
 		for f: int in fear:
@@ -1352,8 +1355,8 @@ func _refresh_hud() -> void:
 	var help := ""
 	match phase:
 		"day":
-			help = "Left-click: %s   Right-click: move keeper   1-4: tools   Enter: night   WASD/wheel: camera" % (
-				"sell" if tool == "sell" else "build %s" % tool)
+			help = "Left-click: %s   Right-click: move keeper   1-7: tools   Enter: night   WASD/wheel: camera" % (
+				tool if tool in ["sell", "repair"] else "build %s" % tool)
 		"night":
 			help = "Left-click: shout (scares raiders)   Right-click: move keeper   Space: pause   F: fast"
 		_:
@@ -1383,6 +1386,27 @@ func _toggle_speed() -> void:
 
 # --- Input ---------------------------------------------------------------------------
 
+func _apply_tool(c: Vector2i) -> void:
+	match tool:
+		"sell":
+			_sell(c)
+		"repair":
+			_repair(c)
+		_:
+			if can_place(tool, c):
+				_place(tool, c)
+
+
+## Cells on the line from a to b (Bresenham), without a.
+func _line(a: Vector2i, b: Vector2i) -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	var d := b - a
+	var steps := maxi(absi(d.x), absi(d.y))
+	for k: int in range(1, steps + 1):
+		cells.append(a + Vector2i((Vector2(d) * k / steps).round()))
+	return cells
+
+
 func _cell_under_mouse() -> Vector2i:
 	return Vector2i((get_global_mouse_position() / TILE).floor())
 
@@ -1391,19 +1415,26 @@ func _unhandled_input(event: InputEvent) -> void:
 	var motion := event as InputEventMouseMotion
 	if motion != null:
 		_hover = _cell_under_mouse()
+		if _painting and phase == "day":
+			# Drag to build: apply the tool to every cell on the line since last time.
+			for c: Vector2i in _line(_paint_last, _hover):
+				_apply_tool(c)
+			_paint_last = _hover
+			_refresh_ui()
 		if _dragging:
 			camera.position -= motion.relative / camera.zoom.x
 		return
 	var button := event as InputEventMouseButton
 	if button != null:
 		var c := _cell_under_mouse()
-		if button.pressed and button.button_index == MOUSE_BUTTON_LEFT:
+		if button.button_index == MOUSE_BUTTON_LEFT and not button.pressed and _painting:
+			_painting = false
+			_build_flow()
+		elif button.pressed and button.button_index == MOUSE_BUTTON_LEFT:
 			if phase == "day":
-				if tool == "sell":
-					_sell(c)
-				elif can_place(tool, c):
-					_place(tool, c)
-					_build_flow()
+				_painting = true
+				_paint_last = c
+				_apply_tool(c)
 				_refresh_ui()
 			elif phase == "night":
 				_scare(get_global_mouse_position() / TILE - Vector2(0.5, 0.5), 2.5)
@@ -1429,6 +1460,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_3:
 			_set_tool("catapult")
 		KEY_4:
+			_set_tool("light")
+		KEY_5:
+			_set_tool("mine")
+		KEY_6:
+			_set_tool("repair")
+		KEY_7:
 			_set_tool("sell")
 		KEY_ENTER, KEY_KP_ENTER:
 			_start_night()

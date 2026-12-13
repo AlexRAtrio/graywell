@@ -10,7 +10,7 @@ const DEFAULT_RAIDERS_PATH := "res://config/raiders.json"
 
 const REQUIRED_RAIDER_FIELDS: Array[String] = [
 	"hp", "target", "epsilon", "sensitivity", "move", "range", "goes_for",
-	"accuracy", "kill_scrap", "rout_scrap",
+	"accuracy", "ammo", "kill_scrap", "rout_scrap",
 ]
 
 var balance: Dictionary = {}

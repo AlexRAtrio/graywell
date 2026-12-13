@@ -52,7 +52,8 @@ const BUILD := {
 	"turret": {"cost": 30, "hp": 60.0, "range": 6.0, "rate": 2.5},
 }
 const SCARE_COOLDOWN := 8.0
-const SCATTER_SECONDS := 10.0  # a raider who keeps fleeing this long is gone for the night
+const SCATTER_SECONDS := 25.0  # a raider who keeps fleeing this long fades away
+const FADE := 0.6               # seconds to fade in at spawn and out when scattering
 
 var map: TopdownMap
 var grid: TileGrid
@@ -67,6 +68,9 @@ var hp := PackedByteArray()
 var courage := PackedFloat32Array()
 var fleeing := PackedByteArray()
 var flee_t := PackedFloat32Array()
+var born := PackedFloat32Array()        # game time it arrived, for the fade-in
+var stepped_at := PackedInt32Array()    # frame of its last sim step, for smooth drawing
+var flee_field := PackedVector2Array()  # downhill to the nearest map edge
 var bucket_of := PackedInt32Array()
 var dens := PackedInt32Array()
 var fear := PackedInt32Array()
@@ -92,6 +96,8 @@ var scare_cooldown := 0.0
 var _spawn_acc := 0.0
 var _bw := 0
 var _slice := 0
+var _frame := 0
+var _night_time := 0.0
 var _nbr := PackedInt32Array()
 var _structure_levels := {}
 var _repath_timer := 0.0
@@ -114,6 +120,7 @@ var _keeper_path: Array[Vector2i] = []
 var _hover := Vector2i(-1, -1)
 var _note := ""
 var _note_t := 0.0
+var _help: PanelContainer
 
 
 func _ready() -> void:
@@ -160,11 +167,13 @@ func _new_game() -> void:
 	camera.position = (Vector2(b) + Vector2(0.5, 0.5)) * TILE
 	_set_zoom(1)
 	_say("Day 1. Build walls and turrets, then start the night (Enter).")
+	if _help != null:
+		_help.visible = true
 	_refresh_ui()
 
 
 func _alloc() -> void:
-	for arr_name: String in ["pos", "prev", "courage", "bucket_of", "kind", "hp", "fleeing", "flee_t"]:
+	for arr_name: String in ["pos", "prev", "courage", "bucket_of", "kind", "hp", "fleeing", "flee_t", "born", "stepped_at"]:
 		var arr: Variant = get(arr_name)
 		arr.resize(CAPACITY)
 		set(arr_name, arr)
@@ -260,6 +269,34 @@ func _build_static() -> void:
 		var c := grid.cell_at_index(i)
 		if dist[i] > 0 and grid.is_edge(c) and grid.is_passable(c):
 			_edge_cells.append(c)
+	# Fleeing raiders run downhill on the distance to the nearest edge.
+	var edge_d := PackedInt32Array()
+	edge_d.resize(count)
+	edge_d.fill(-1)
+	var q := PackedInt32Array()
+	for c: Vector2i in _edge_cells:
+		edge_d[grid.index_of(c)] = 0
+		q.append(grid.index_of(c))
+	head = 0
+	while head < q.size():
+		var i := q[head]
+		head += 1
+		for k: int in range(8):
+			var j := _nbr[i * 8 + k]
+			if j >= 0 and edge_d[j] < 0:
+				edge_d[j] = edge_d[i] + 1
+				q.append(j)
+	flee_field.resize(count)
+	var w := grid.width
+	for i: int in range(count):
+		flee_field[i] = Vector2.ZERO
+		if edge_d[i] <= 0:
+			continue
+		for k: int in range(8):
+			var j := _nbr[i * 8 + k]
+			if j >= 0 and edge_d[j] >= 0 and edge_d[j] < edge_d[i]:
+				flee_field[i] = Vector2(j % w - i % w, j / w - i / w).normalized()
+				break
 
 
 ## Dijkstra from the beacon, one field per break-reluctance group. A structure
@@ -462,7 +499,7 @@ func _spawn_tick(delta: float) -> void:
 		_spawn_acc -= 1.0
 		to_spawn -= 1
 		var sp: Vector2i = spawn_points[_rng.randi() % spawn_points.size()]
-		var at := Vector2(sp) + Vector2(_rng.randf_range(-2.0, 2.0), _rng.randf_range(-2.0, 2.0))
+		var at := Vector2(sp) + Vector2(_rng.randf_range(-0.8, 0.8), _rng.randf_range(-0.8, 0.8))
 		at = at.clamp(Vector2.ZERO, Vector2(MAP_W - 1, MAP_H - 1))
 		if not _open(at):
 			at = Vector2(sp)
@@ -485,6 +522,8 @@ func _add_raider(at: Vector2) -> void:
 	courage[i] = _rng.randf_range(0.7, 1.0)
 	fleeing[i] = 0
 	flee_t[i] = 0.0
+	born[i] = _night_time
+	stepped_at[i] = _frame
 	pos[i] = at
 	prev[i] = at
 	bucket_of[i] = _bucket(at)
@@ -505,6 +544,8 @@ func _remove_raider(i: int) -> void:
 		courage[i] = courage[n]
 		fleeing[i] = fleeing[n]
 		flee_t[i] = flee_t[n]
+		born[i] = born[n]
+		stepped_at[i] = stepped_at[n]
 		bucket_of[i] = bucket_of[n]
 	for s: Dictionary in turrets:
 		_retarget(s, i)
@@ -552,6 +593,7 @@ func _step(from: int, to: int, dt: float) -> void:
 	while i < mini(to, n):
 		var p := pos[i]
 		prev[i] = p
+		stepped_at[i] = _frame
 		var b := bucket_of[i]
 		var t := kind[i]
 		var c := courage[i]
@@ -568,7 +610,7 @@ func _step(from: int, to: int, dt: float) -> void:
 		var dir: Vector2 = flows[TYPE_FIELD[t]][cx + cy * w]
 		var speed := SPEED
 		if fleeing[i]:
-			dir = -dir
+			dir = flee_field[cx + cy * w]
 			speed = FLEE_SPEED
 			flee_t[i] += dt
 		elif dir != Vector2.ZERO:
@@ -686,7 +728,7 @@ func _process(delta: float) -> void:
 	map.time += delta
 	if _note_t > 0.0:
 		_note_t -= delta
-	if phase == "night" and not _paused:
+	if phase == "night" and not _paused and not _help.visible:
 		for _r: int in range(_speed):
 			_night_frame(delta)
 	_move_keeper(delta)
@@ -696,6 +738,8 @@ func _process(delta: float) -> void:
 
 
 func _night_frame(delta: float) -> void:
+	_frame += 1
+	_night_time += delta
 	_spawn_tick(delta)
 	scare_cooldown = maxf(0.0, scare_cooldown - delta)
 	var per := ceili(float(n) / SLICES)
@@ -729,21 +773,22 @@ func _upload() -> void:
 	_mm.visible_instance_count = n
 	if n == 0:
 		return
-	var per := ceili(float(n) / SLICES)
 	var buf := _mm.buffer
 	if buf.size() != CAPACITY * 16:
 		buf.resize(CAPACITY * 16)
 	var frame := int(map.time * 6.0)
 	var k := 0
 	for i: int in range(n):
-		var age := posmod(_slice - 1 - floori(float(i) / per), SLICES)
 		var a := prev[i]
-		var p := a.lerp(pos[i], (age + 1.0) / SLICES)
+		var p := a.lerp(pos[i], clampf(float(_frame - stepped_at[i] + 1) / SLICES, 0.0, 1.0))
+		var alpha := clampf((_night_time - born[i]) / FADE, 0.0, 1.0)
+		if fleeing[i]:
+			alpha = minf(alpha, clampf((SCATTER_SECONDS - flee_t[i]) / FADE, 0.0, 1.0))
 		var scared := fleeing[i] == 1
 		buf[k] = 1.0; buf[k + 1] = 0.0; buf[k + 2] = 0.0; buf[k + 3] = p.x * TILE + 8.0
 		buf[k + 4] = 0.0; buf[k + 5] = 1.0; buf[k + 6] = 0.0; buf[k + 7] = p.y * TILE + 2.0
 		var tint := 1.25 if scared else 1.0
-		buf[k + 8] = tint; buf[k + 9] = tint; buf[k + 10] = 0.8 if scared else 1.0; buf[k + 11] = 1.0
+		buf[k + 8] = tint; buf[k + 9] = tint; buf[k + 10] = 0.8 if scared else 1.0; buf[k + 11] = alpha
 		buf[k + 12] = float((frame + i) % 2 + 4) if scared else float((frame + i) % 4)
 		buf[k + 13] = float(kind[i])
 		buf[k + 14] = 1.0 if pos[i].x < a.x else 0.0
@@ -852,12 +897,67 @@ func _build_ui() -> void:
 		_buttons[spec[0]] = b
 	for t: String in ["wall", "turret", "sell"]:
 		_buttons[t].toggle_mode = true
+	_help = _make_help_card()
+	layer.add_child(_help)
+	var hint := Label.new()
+	hint.text = "H: how to play"
+	hint.position = Vector2(560, 3)
+	hint.add_theme_font_size_override("font_size", 10)
+	hint.add_theme_color_override("font_color", Color("#ffd23a"))
+	layer.add_child(hint)
 	_msg = Label.new()
 	_msg.position = Vector2(6, 342)
 	_msg.size = Vector2(628, 16)
-	_msg.add_theme_font_size_override("font_size", 9)
-	_msg.add_theme_color_override("font_color", Palette.DIM)
+	_msg.add_theme_font_size_override("font_size", 10)
+	_msg.add_theme_color_override("font_color", Palette.INK)
 	layer.add_child(_msg)
+
+
+const HELP_TEXT := """[b]HOLD THE BEACON FOR 5 NIGHTS[/b]
+Each night a horde walks in from the map edges and heads for the beacon (centre). Every raider that touches it takes 1 HP. At 0 you lose.
+
+[b]DAY[/b]  (time is stopped, take your time)
+[color=#ff9a80]Red markers[/color] = where tonight's horde comes from. [color=#ff9a80]Red line[/color] = the route it will walk.
+[b]1[/b] Wall (5 scrap): blocks the way. The horde walks round it, or breaks it if the detour is long.
+[b]2[/b] Turret (30): shoots on its own at anything in its circle.
+[b]3[/b] Sell: get scrap back (less if damaged).
+Left-click places. Watch the red line bend as you build: lead the horde past your turrets.
+[b]Enter[/b] starts the night.
+
+[b]NIGHT[/b]
+Turrets and your keeper (blue) fire on their own. Kills pay scrap and frighten nearby raiders; frightened ones turn pale, run for the edge and leave.
+[b]Left-click[/b]: keeper's shout, scares raiders there (8 s cooldown)
+[b]Right-click[/b]: move the keeper    [b]Space[/b]: pause    [b]F[/b]: fast
+
+Camera: WASD or arrows, mouse wheel to zoom, middle-drag to pan.  [b]N[/b]: new game
+
+[color=#ffd23a]Press H or click to close[/color]"""
+
+
+func _make_help_card() -> PanelContainer:
+	var panel := PanelContainer.new()
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.05, 0.06, 0.09, 0.93)
+	style.border_color = Color("#ffd23a")
+	style.set_border_width_all(1)
+	style.set_content_margin_all(8)
+	panel.add_theme_stylebox_override("panel", style)
+	panel.position = Vector2(80, 24)
+	panel.custom_minimum_size = Vector2(480, 0)
+	var text := RichTextLabel.new()
+	text.bbcode_enabled = true
+	text.fit_content = true
+	text.scroll_active = false
+	text.custom_minimum_size = Vector2(464, 0)
+	text.add_theme_font_size_override("normal_font_size", 9)
+	text.add_theme_font_size_override("bold_font_size", 9)
+	text.text = HELP_TEXT
+	text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(text)
+	panel.gui_input.connect(func(e: InputEvent) -> void:
+		if e is InputEventMouseButton and e.pressed:
+			panel.visible = false)
+	return panel
 
 
 func _refresh_ui() -> void:
@@ -970,6 +1070,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_toggle_speed()
 		KEY_N:
 			_new_game()
+		KEY_H, KEY_F1:
+			_help.visible = not _help.visible
 		KEY_EQUAL, KEY_KP_ADD:
 			_set_zoom(_zoom_index + 1)
 		KEY_MINUS, KEY_KP_SUBTRACT:

@@ -13,6 +13,7 @@ extends Node2D
 const TILE := TopdownMap.TILE
 const ColonyMapScript := preload("res://game/rts/colony_map.gd")
 const PawnAtlasScript := preload("res://game/rts/pawn_atlas.gd")
+const FlowPlannerScript := preload("res://core/flow_planner.gd")
 const INK := Color("#1d1a17")
 const MAP_W := 96
 const MAP_H := 64
@@ -114,7 +115,7 @@ var dens := PackedInt32Array()
 var fear := PackedInt32Array()
 var shock := PackedFloat32Array()
 var flows: Array[PackedVector2Array] = []
-var danger := PackedFloat32Array()      # per cell, from deaths and gunfire, decays
+var planner: RefCounted                 # FlowPlanner: routes, danger map, flee field
 var caution := PackedByteArray()        # per raider: caution score + 5 (0..10)
 var _replan_next := 0
 var _replan_wait := 0
@@ -160,7 +161,6 @@ var _bw := 0
 var _slice := 0
 var _frame := 0
 var _night_time := 0.0
-var _nbr := PackedInt32Array()
 var _structure_levels := {}
 var _repath_timer := 0.0
 var _repath_dirty := false
@@ -217,8 +217,7 @@ func _new_game() -> void:
 	mines.clear()
 	_boulders.clear()
 	_blasts.clear()
-	_nbr = PackedInt32Array()
-	danger = PackedFloat32Array()
+	planner = null
 	if c_t.size() == CORPSE_MAX:
 		c_t.fill(-1.0)
 	_splats.clear()
@@ -315,84 +314,8 @@ void vertex() {
 
 # --- Flow fields -------------------------------------------------------------------
 
-func _steps(cell: Vector2i) -> Array[Vector2i]:
-	var result: Array[Vector2i] = []
-	for dir: Vector2i in TileGrid.DIRS:
-		var next := cell + dir
-		if not _traversable(next):
-			continue
-		if dir.x != 0 and dir.y != 0:
-			if not _traversable(cell + Vector2i(dir.x, 0)) or not _traversable(cell + Vector2i(0, dir.y)):
-				continue
-		result.append(next)
-	return result
-
-
 func _traversable(c: Vector2i) -> bool:
-	return grid.in_bounds(c) and (grid.is_passable(c) or structures.has(c))
-
-
-## Static neighbour table, 8 slots per cell. Building never changes it, since
-## structures stay steppable (breakable). Also the plain distance to the
-## beacon and the edge cells raiders can enter from.
-func _build_static() -> void:
-	var count := grid.cell_count()
-	_nbr.resize(count * 8)
-	_nbr.fill(-1)
-	for i: int in range(count):
-		var cell := grid.cell_at_index(i)
-		if not _traversable(cell):
-			continue
-		var k := 0
-		for next: Vector2i in _steps(cell):
-			_nbr[i * 8 + k] = grid.index_of(next)
-			k += 1
-	dist.resize(count)
-	dist.fill(-1)
-	var queue := PackedInt32Array([grid.index_of(map.beacon)])
-	dist[queue[0]] = 0
-	var head := 0
-	while head < queue.size():
-		var i := queue[head]
-		head += 1
-		for k: int in range(8):
-			var j := _nbr[i * 8 + k]
-			if j >= 0 and dist[j] < 0:
-				dist[j] = dist[i] + 1
-				queue.append(j)
-	_edge_cells.clear()
-	for i: int in range(count):
-		var c := grid.cell_at_index(i)
-		if dist[i] > 0 and grid.is_edge(c) and grid.is_passable(c):
-			_edge_cells.append(c)
-	# Fleeing raiders run downhill on the distance to the nearest edge.
-	var edge_d := PackedInt32Array()
-	edge_d.resize(count)
-	edge_d.fill(-1)
-	var q := PackedInt32Array()
-	for c: Vector2i in _edge_cells:
-		edge_d[grid.index_of(c)] = 0
-		q.append(grid.index_of(c))
-	head = 0
-	while head < q.size():
-		var i := q[head]
-		head += 1
-		for k: int in range(8):
-			var j := _nbr[i * 8 + k]
-			if j >= 0 and edge_d[j] < 0:
-				edge_d[j] = edge_d[i] + 1
-				q.append(j)
-	flee_field.resize(count)
-	var w := grid.width
-	for i: int in range(count):
-		flee_field[i] = Vector2.ZERO
-		if edge_d[i] <= 0:
-			continue
-		for k: int in range(8):
-			var j := _nbr[i * 8 + k]
-			if j >= 0 and edge_d[j] >= 0 and edge_d[j] < edge_d[i]:
-				flee_field[i] = Vector2(j % w - i % w, j / w - i / w).normalized()
-				break
+	return planner.traversable(c)
 
 
 func _field_of(t: int, caution_value: int) -> int:
@@ -401,14 +324,17 @@ func _field_of(t: int, caution_value: int) -> int:
 	return TYPE_FIELD[t] * BAND_DANGER_WEIGHT.size() + band
 
 
-## Every field from scratch (on building or a new game).
+## Every field from scratch (on building or a new game). Routing lives in
+## core/flow_planner.gd (tested); this keeps it fed with the structures.
 func _build_flow() -> void:
-	var count := grid.cell_count()
-	if _nbr.size() != count * 8:
-		_build_static()
-	if danger.size() != count:
-		danger.resize(count)
-		danger.fill(0.0)
+	if planner == null:
+		var hp_of := {}
+		for c: Vector2i in structures:
+			hp_of[c] = float(structures[c]["hp"])
+		planner = FlowPlannerScript.new(grid, map.beacon, hp_of)
+		dist = planner.dist
+		flee_field = planner.flee
+		_edge_cells = planner.edge_cells
 	var fields := FIELD_BREAK_MULT.size() * BAND_DANGER_WEIGHT.size()
 	if flows.size() != fields:
 		flows.resize(fields)
@@ -420,53 +346,20 @@ func _build_flow() -> void:
 		_structure_levels[c] = _hp_level(c)
 
 
-## Dijkstra from the beacon for one (break group, caution band). Entering a
-## cell costs 1, plus a structure's remaining HP times the group's willingness
-## to break things (strong walls get walked round, weak ones broken), plus the
-## cell's danger times the band's caution (careful raiders detour round kill
-## zones, reckless ones charge straight through).
+## One (break group, caution band) field: strong walls get walked round and
+## weak ones broken (brutes and sappers sooner); careful raiders detour round
+## danger, reckless ones charge straight through.
 func _plan_field(f: int) -> void:
-	var count := grid.cell_count()
-	var w := grid.width
 	var bands := BAND_DANGER_WEIGHT.size()
-	var break_mult: float = FIELD_BREAK_MULT[f / bands]
-	var dw: float = BAND_DANGER_WEIGHT[f % bands]
-	var enter := PackedFloat32Array()
-	enter.resize(count)
-	enter.fill(1.0)
-	if dw > 0.0:
-		for i: int in range(count):
-			if danger[i] > 0.05:
-				# Superlinear: a spot where many died is avoided far more than
-				# a few scattered deaths would suggest.
-				enter[i] += danger[i] * (1.0 + 0.15 * danger[i]) * dw
+	var hp_of := {}
 	for c: Vector2i in structures:
-		enter[grid.index_of(c)] += float(structures[c]["hp"]) * BREAK_COST * break_mult
-	var cost := _dijkstra(enter)
-	var field := PackedVector2Array()
-	field.resize(count)
-	for i: int in range(count):
-		if cost[i] <= 0.0 or cost[i] == INF:
-			continue
-		var best := -1
-		var best_c := INF
-		for k: int in range(8):
-			var j := _nbr[i * 8 + k]
-			if j >= 0 and cost[j] + enter[j] < best_c:
-				best_c = cost[j] + enter[j]
-				best = j
-		if best >= 0:
-			field[i] = Vector2(best % w - i % w, best / w - i / w).normalized()
-	flows[f] = field
+		hp_of[c] = float(structures[c]["hp"])
+	planner.structure_hp = hp_of
+	flows[f] = planner.plan(BREAK_COST * float(FIELD_BREAK_MULT[f / bands]), float(BAND_DANGER_WEIGHT[f % bands]))
 
 
 func _add_danger(at: Vector2, amount: float, radius: int) -> void:
-	var c := Vector2i(at.round())
-	for dy: int in range(-radius, radius + 1):
-		for dx: int in range(-radius, radius + 1):
-			var q := c + Vector2i(dx, dy)
-			if grid.in_bounds(q):
-				danger[grid.index_of(q)] += amount / (1.0 + dx * dx + dy * dy)
+	planner.add_danger(at, amount, radius)
 
 
 func _hp_level(c: Vector2i) -> int:
@@ -478,59 +371,6 @@ func _fields_stale() -> bool:
 		if _hp_level(c) != int(_structure_levels.get(c, -1)):
 			return true
 	return false
-
-
-func _dijkstra(enter: PackedFloat32Array) -> PackedFloat32Array:
-	var count := grid.cell_count()
-	var cost := PackedFloat32Array()
-	cost.resize(count)
-	cost.fill(INF)
-	var hc := PackedFloat32Array()
-	var hi := PackedInt32Array()
-	var start := grid.index_of(map.beacon)
-	cost[start] = 0.0
-	hc.append(0.0)
-	hi.append(start)
-	while hc.size() > 0:
-		var c0 := hc[0]
-		var i0 := hi[0]
-		var last := hc.size() - 1
-		hc[0] = hc[last]
-		hi[0] = hi[last]
-		hc.resize(last)
-		hi.resize(last)
-		var k := 0
-		while true:
-			var l := 2 * k + 1
-			if l >= last:
-				break
-			var m := l
-			if l + 1 < last and hc[l + 1] < hc[l]:
-				m = l + 1
-			if hc[m] >= hc[k]:
-				break
-			var tc := hc[k]; hc[k] = hc[m]; hc[m] = tc
-			var ti := hi[k]; hi[k] = hi[m]; hi[m] = ti
-			k = m
-		if c0 > cost[i0]:
-			continue
-		var nc := c0 + enter[i0]
-		for s8: int in range(8):
-			var ni := _nbr[i0 * 8 + s8]
-			if ni < 0 or nc >= cost[ni]:
-				continue
-			cost[ni] = nc
-			hc.append(nc)
-			hi.append(ni)
-			var j := hc.size() - 1
-			while j > 0:
-				var parent := (j - 1) / 2
-				if hc[parent] <= hc[j]:
-					break
-				var tc := hc[j]; hc[j] = hc[parent]; hc[parent] = tc
-				var ti := hi[j]; hi[j] = hi[parent]; hi[parent] = ti
-				j = parent
-	return cost
 
 
 # --- Structures and building -------------------------------------------------------
@@ -641,7 +481,7 @@ func _start_night() -> void:
 	if phase != "day":
 		return
 	phase = "night"
-	danger.fill(0.0)
+	planner.clear_danger()
 	to_spawn = WAVE_SIZE[night - 1]
 	_spawn_acc = 0.0
 	scare_cooldown = 0.0
@@ -1146,8 +986,7 @@ func _night_frame(delta: float) -> void:
 	_danger_decay_t += delta
 	if _danger_decay_t >= 1.0:
 		_danger_decay_t -= 1.0
-		for k: int in range(danger.size()):
-			danger[k] *= DANGER_DECAY
+		planner.decay_danger(DANGER_DECAY)
 	if _repath_dirty:
 		_build_flow()
 	else:
@@ -1211,8 +1050,9 @@ func _draw_fx() -> void:
 	var blink := 0.5 + 0.5 * sin(map.time * 3.0)
 	_fx.draw_circle(bp, 3.0, Color("#ffd23a", 0.6 + 0.4 * blink))
 	_fx.draw_circle(bp, 14.0, Color("#ffd23a", 0.10 * blink))
-	if phase == "night" and danger.size() == grid.cell_count():
+	if phase == "night" and planner != null:
 		# Where the horde has learned it's dangerous: careful raiders avoid it.
+		var danger: PackedFloat32Array = planner.danger
 		for i: int in range(danger.size()):
 			if danger[i] > 0.4:
 				var dc := grid.cell_at_index(i)

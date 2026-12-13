@@ -33,8 +33,8 @@ func _build_board() -> void:
 
 func _build_ui() -> void:
 	_status = Label.new()
-	_status.position = Vector2(4, 2)
-	_status.add_theme_font_size_override("font_size", 8)
+	_status.position = Vector2(6, 4)
+	_status.add_theme_font_size_override("font_size", 12)
 	_status.add_theme_color_override("font_color", Color("#efe8d2"))
 	add_child(_status)
 	_update_status("")

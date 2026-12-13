@@ -6,9 +6,9 @@ extends Node2D
 signal cell_hovered(cell: Vector2i)
 
 ## Pixel size of one hex: width, height and vertical spacing between rows.
-const HEX_W := 18
-const HEX_H := 20
-const ROW_STEP := 15
+const HEX_W := 28
+const HEX_H := 32
+const ROW_STEP := 24
 
 const COLOR_OPEN := Color("#2b3220")
 const COLOR_EDGE := Color("#3b4329")
@@ -72,14 +72,28 @@ func _draw() -> void:
 			var fill := COLOR_OPEN
 			if cell == beacon_cell:
 				fill = COLOR_BEACON
-			_draw_hex(cell_center(cell), fill, COLOR_HOVER if cell == hovered else COLOR_EDGE)
+			_draw_hex(cell_center(cell), fill, COLOR_EDGE)
+	# Drawn last so neighbouring hexes cannot paint over parts of the outline.
+	if hovered.x >= 0:
+		_draw_outline(cell_center(hovered), COLOR_HOVER, 2.0)
 
 
 func _draw_hex(center: Vector2, fill: Color, edge: Color) -> void:
+	draw_colored_polygon(_hex_points(center), fill)
+	_draw_outline(center, edge, 1.0)
+
+
+func _draw_outline(center: Vector2, color: Color, width: float) -> void:
+	var points := _hex_points(center)
+	points.append(points[0])
+	draw_polyline(points, color, width, true)
+
+
+func _hex_points(center: Vector2) -> PackedVector2Array:
 	var hw := HEX_W / 2.0
 	var hh := HEX_H / 2.0
 	var q := HEX_H / 4.0
-	var points := PackedVector2Array([
+	return PackedVector2Array([
 		center + Vector2(0, -hh),
 		center + Vector2(hw, -q),
 		center + Vector2(hw, q),
@@ -87,6 +101,3 @@ func _draw_hex(center: Vector2, fill: Color, edge: Color) -> void:
 		center + Vector2(-hw, q),
 		center + Vector2(-hw, -q),
 	])
-	draw_colored_polygon(points, fill)
-	points.append(points[0])
-	draw_polyline(points, edge, 1.0)

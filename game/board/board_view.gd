@@ -15,11 +15,11 @@ const ROW_STEP := 24
 const COLOR_EDGE := Color("#4a5236")
 const COLOR_HOVER := Color("#ff7a2f")
 const TERRAIN_FILL := {
-	HexGrid.Terrain.OPEN: Color("#39402a"),
-	HexGrid.Terrain.ROCK: Color("#262622"),
-	HexGrid.Terrain.RUINS: Color("#4d3d2c"),
-	HexGrid.Terrain.SANDBAGS: Color("#39402a"),
-	HexGrid.Terrain.BEACON: Color("#2f3d3b"),
+	TileGrid.Terrain.OPEN: Color("#39402a"),
+	TileGrid.Terrain.ROCK: Color("#262622"),
+	TileGrid.Terrain.RUINS: Color("#4d3d2c"),
+	TileGrid.Terrain.SANDBAGS: Color("#39402a"),
+	TileGrid.Terrain.BEACON: Color("#2f3d3b"),
 }
 const KEEPER_COLOR := Color("#3f74d8")
 const RAIDER_COLORS := {
@@ -33,7 +33,7 @@ const MOOD_RESTLESS := Color("#71b9ff")
 const MOOD_PANIC := Color("#ffd23a")
 
 var state: GameState
-var hovered: Vector2i = HexGrid.NO_CELL
+var hovered: Vector2i = TileGrid.NO_CELL
 var selected_id: int = -1
 var ai_view: bool = true
 ## Cells to tint white: where the keeper can move, or where sandbags can go.
@@ -70,8 +70,8 @@ func cell_center(cell: Vector2i) -> Vector2:
 ## Nearest cell centre to a local point, or NO_CELL if off the board.
 func cell_at(local_point: Vector2) -> Vector2i:
 	if state == null:
-		return HexGrid.NO_CELL
-	var best := HexGrid.NO_CELL
+		return TileGrid.NO_CELL
+	var best := TileGrid.NO_CELL
 	var best_dist := INF
 	var approx_row := int(local_point.y / ROW_STEP)
 	for row: int in range(approx_row - 1, approx_row + 2):
@@ -83,7 +83,7 @@ func cell_at(local_point: Vector2) -> Vector2i:
 				best_dist = d
 				best = Vector2i(col, row)
 	if best_dist > (HEX_H / 2.0) * (HEX_H / 2.0):
-		return HexGrid.NO_CELL
+		return TileGrid.NO_CELL
 	return best
 
 
@@ -137,7 +137,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			queue_redraw()
 	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		var cell := cell_at(to_local(get_global_mouse_position()))
-		if cell != HexGrid.NO_CELL:
+		if cell != TileGrid.NO_CELL:
 			cell_clicked.emit(cell)
 			get_viewport().set_input_as_handled()
 
@@ -163,7 +163,7 @@ func _draw() -> void:
 		_draw_terrain_detail(grid.get_terrain(cell), cell_center(cell))
 	if ai_view and selected != null and selected.decision != null and not selected.decision.pick.is_empty():
 		_draw_outline(cell_center(selected.decision.pick["cell"]), Color.WHITE, 2.0)
-	if hovered != HexGrid.NO_CELL:
+	if hovered != TileGrid.NO_CELL:
 		_draw_outline(cell_center(hovered), COLOR_HOVER, 2.0)
 	_draw_units(selected)
 	_draw_fx()
@@ -185,22 +185,22 @@ func _draw_ai_view(record: DecisionRecord) -> void:
 
 func _draw_terrain_detail(terrain: int, c: Vector2) -> void:
 	match terrain:
-		HexGrid.Terrain.ROCK:
+		TileGrid.Terrain.ROCK:
 			draw_colored_polygon(PackedVector2Array([c + Vector2(-8, 5), c + Vector2(-6, -3),
 				c + Vector2(0, -7), c + Vector2(7, -3), c + Vector2(9, 5)]), Color("#8a857b"))
 			draw_colored_polygon(PackedVector2Array([c + Vector2(-3, -4), c + Vector2(0, -7),
 				c + Vector2(5, -3), c + Vector2(1, -1)]), Color("#b5b0a5"))
-		HexGrid.Terrain.RUINS:
+		TileGrid.Terrain.RUINS:
 			draw_rect(Rect2(c + Vector2(-9, -4), Vector2(5, 10)), Color("#ab7a5c"))
 			draw_rect(Rect2(c + Vector2(3, -7), Vector2(5, 13)), Color("#ab7a5c"))
 			draw_rect(Rect2(c + Vector2(-4, 2), Vector2(7, 4)), Color("#7d5340"))
-		HexGrid.Terrain.SANDBAGS:
+		TileGrid.Terrain.SANDBAGS:
 			for row: int in range(2):
 				for k: int in range(3 - row):
 					var p := c + Vector2(-8 + k * 6 + row * 3, 3 - row * 4)
 					draw_rect(Rect2(p, Vector2(5, 4)), Color("#dcc68f"))
 					draw_rect(Rect2(p + Vector2(0, 3), Vector2(5, 1)), Color("#a68e56"))
-		HexGrid.Terrain.BEACON:
+		TileGrid.Terrain.BEACON:
 			draw_rect(Rect2(c + Vector2(-6, -8), Vector2(12, 14)), Color("#4f9a92"))
 			draw_rect(Rect2(c + Vector2(-2, -12), Vector2(4, 4)), Color("#ffd23a"))
 			var beacon_hp := 0.0 if state.beacon_max_hp <= 0 else float(state.beacon_hp) / state.beacon_max_hp

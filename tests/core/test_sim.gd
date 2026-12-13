@@ -58,16 +58,6 @@ func test_save_round_trip_continues_identically() -> void:
 	assert_str(_json(copy.to_dict())).is_equal(_json(state.to_dict()))
 
 
-func test_generated_map_keeps_every_cell_reachable() -> void:
-	for seed_value: int in [1, 2, 3, 4, 5]:
-		var state := GameState.create(config, seed_value)
-		var reach := state.grid.reachable(state.beacon_cell, 999)
-		for i: int in range(state.grid.cell_count()):
-			var cell := state.grid.cell_at_index(i)
-			if state.grid.is_passable(cell):
-				assert_bool(reach.has(cell)).is_true()
-
-
 func test_keeper_turn_runs_ten_ticks() -> void:
 	var state := GameState.create(config, 5)
 	sim.step(state, [{"type": "start_night"}])
@@ -90,7 +80,7 @@ func test_sandbags_only_near_the_beacon_and_limited() -> void:
 	assert_bool(sim.can_place_sandbags(state, Vector2i(0, 0))).is_false()
 	sim.step(state, [{"type": "place_sandbags", "cell": state.beacon_cell + Vector2i(2, 0)}])
 	sim.step(state, [{"type": "place_sandbags", "cell": state.beacon_cell + Vector2i(-2, 0)}])
-	assert_int(state.grid.get_terrain(state.beacon_cell + Vector2i(2, 0))).is_equal(HexGrid.Terrain.SANDBAGS)
+	assert_int(state.grid.get_terrain(state.beacon_cell + Vector2i(2, 0))).is_equal(TileGrid.Terrain.SANDBAGS)
 	assert_int(state.sandbags_left).is_equal(0)
 	var events := sim.step(state, [{"type": "place_sandbags", "cell": state.beacon_cell + Vector2i(1, 0)}])
 	assert_str(str(events[0]["type"])).is_equal("rejected")

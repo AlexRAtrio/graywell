@@ -11,7 +11,7 @@ enum Ground { SNOW, ROAD, ICE }
 var grid: TileGrid
 var ground := PackedByteArray()
 var pines := {}          # cell -> true (passable, drawn as trees)
-var built := {}          # cell -> true: walls the player put down
+var structures := {}     # cell -> {kind, hp, max_hp}: what the player built
 var beacon := Vector2i.ZERO
 var time := 0.0
 
@@ -107,7 +107,9 @@ func _draw() -> void:
 			var p := Vector2(x * TILE, y * TILE)
 			match grid.get_terrain(c):
 				TileGrid.Terrain.WALL:
-					if built.has(c):
+					if structures.has(c):
+						if structures[c]["kind"] != "wall":
+							continue
 						draw_rect(Rect2(p + Vector2(0, -4), Vector2(TILE, TILE)), Color("#84572f"))
 						draw_rect(Rect2(p + Vector2(0, -4), Vector2(TILE, 3)), Color("#ab7a45"))
 						draw_rect(Rect2(p + Vector2(0, TILE - 4), Vector2(TILE, 4)), Color("#5c3a1f"))

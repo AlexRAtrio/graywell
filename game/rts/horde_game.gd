@@ -47,6 +47,17 @@ const FIELD_BREAK_MULT := [1.0, 0.25]
 const TYPE_DPS := [1.0, 4.0, 0.5, 1.0]
 const BREAK_COST := 0.4
 const REPATH_SECONDS := 1.5
+# Personality: each raider gets a caution score from -5 (reckless) to +5
+# (careful). It sets how many tiles of detour they'd walk to avoid one unit of
+# danger, and how easily they scare. Raiders share one flow field per
+# (break group, caution band), re-planned all night as the danger map changes.
+const CAUTION_BANDS := [-5, -2, 2, 5]      # band edges: reckless, steady, careful
+const BAND_DANGER_WEIGHT := [0.0, 2.0, 8.0]
+const CAUTION_FEAR := 0.08                 # fear multiplier per caution point
+const DANGER_PER_DEATH := 1.0
+const DANGER_PER_SHOT := 0.15              # cells a shooter fires into get warier
+const DANGER_DECAY := 0.92                 # per second
+const REPLAN_FRAMES := 12                  # one field re-planned every this many frames
 const BEACON_HP := 100
 const START_SCRAP := 60
 # Buildables: cost, HP; turrets also range (tiles) and shots per second.
@@ -78,7 +89,12 @@ var bucket_of := PackedInt32Array()
 var dens := PackedInt32Array()
 var fear := PackedInt32Array()
 var shock := PackedFloat32Array()
-var flows: Array[PackedVector2Array] = [PackedVector2Array(), PackedVector2Array()]
+var flows: Array[PackedVector2Array] = []
+var danger := PackedFloat32Array()      # per cell, from deaths and gunfire, decays
+var caution := PackedByteArray()        # per raider: caution score + 5 (0..10)
+var _replan_next := 0
+var _replan_wait := 0
+var _danger_decay_t := 0.0
 var dist := PackedInt32Array()
 var structures := {}
 var turrets: Array[Dictionary] = []
@@ -152,6 +168,7 @@ func _new_game() -> void:
 	map.structures = structures
 	turrets.clear()
 	_nbr = PackedInt32Array()
+	danger = PackedFloat32Array()
 	add_child(_fx)
 	_alloc()
 	var b := map.beacon
@@ -176,7 +193,7 @@ func _new_game() -> void:
 
 
 func _alloc() -> void:
-	for arr_name: String in ["pos", "prev", "courage", "bucket_of", "kind", "hp", "fleeing", "flee_t", "born", "stepped_at"]:
+	for arr_name: String in ["pos", "prev", "courage", "bucket_of", "kind", "hp", "fleeing", "flee_t", "born", "stepped_at", "caution"]:
 		var arr: Variant = get(arr_name)
 		arr.resize(CAPACITY)
 		set(arr_name, arr)
@@ -306,40 +323,76 @@ func _build_static() -> void:
 				break
 
 
-## Dijkstra from the beacon, one field per break-reluctance group. A structure
-## costs its remaining HP as a detour: strong walls get walked round, weak ones
-## broken, and brutes break sooner.
+func _field_of(t: int, caution_value: int) -> int:
+	var c := caution_value - 5
+	var band := 0 if c < CAUTION_BANDS[1] else (1 if c <= CAUTION_BANDS[2] else 2)
+	return TYPE_FIELD[t] * BAND_DANGER_WEIGHT.size() + band
+
+
+## Every field from scratch (on building or a new game).
 func _build_flow() -> void:
 	var count := grid.cell_count()
 	if _nbr.size() != count * 8:
 		_build_static()
-	var w := grid.width
-	for f: int in range(flows.size()):
-		var enter := PackedFloat32Array()
-		enter.resize(count)
-		enter.fill(1.0)
-		for c: Vector2i in structures:
-			enter[grid.index_of(c)] = 1.0 + float(structures[c]["hp"]) * BREAK_COST * FIELD_BREAK_MULT[f]
-		var cost := _dijkstra(enter)
-		var field := PackedVector2Array()
-		field.resize(count)
-		for i: int in range(count):
-			if cost[i] <= 0.0 or cost[i] == INF:
-				continue
-			var best := -1
-			var best_c := INF
-			for k: int in range(8):
-				var j := _nbr[i * 8 + k]
-				if j >= 0 and cost[j] + enter[j] < best_c:
-					best_c = cost[j] + enter[j]
-					best = j
-			if best >= 0:
-				field[i] = Vector2(best % w - i % w, best / w - i / w).normalized()
-		flows[f] = field
+	if danger.size() != count:
+		danger.resize(count)
+		danger.fill(0.0)
+	var fields := FIELD_BREAK_MULT.size() * BAND_DANGER_WEIGHT.size()
+	if flows.size() != fields:
+		flows.resize(fields)
+	for f: int in range(fields):
+		_plan_field(f)
 	_repath_dirty = false
 	_structure_levels.clear()
 	for c: Vector2i in structures:
 		_structure_levels[c] = _hp_level(c)
+
+
+## Dijkstra from the beacon for one (break group, caution band). Entering a
+## cell costs 1, plus a structure's remaining HP times the group's willingness
+## to break things (strong walls get walked round, weak ones broken), plus the
+## cell's danger times the band's caution (careful raiders detour round kill
+## zones, reckless ones charge straight through).
+func _plan_field(f: int) -> void:
+	var count := grid.cell_count()
+	var w := grid.width
+	var bands := BAND_DANGER_WEIGHT.size()
+	var break_mult: float = FIELD_BREAK_MULT[f / bands]
+	var dw: float = BAND_DANGER_WEIGHT[f % bands]
+	var enter := PackedFloat32Array()
+	enter.resize(count)
+	enter.fill(1.0)
+	if dw > 0.0:
+		for i: int in range(count):
+			if danger[i] > 0.05:
+				enter[i] += danger[i] * dw
+	for c: Vector2i in structures:
+		enter[grid.index_of(c)] += float(structures[c]["hp"]) * BREAK_COST * break_mult
+	var cost := _dijkstra(enter)
+	var field := PackedVector2Array()
+	field.resize(count)
+	for i: int in range(count):
+		if cost[i] <= 0.0 or cost[i] == INF:
+			continue
+		var best := -1
+		var best_c := INF
+		for k: int in range(8):
+			var j := _nbr[i * 8 + k]
+			if j >= 0 and cost[j] + enter[j] < best_c:
+				best_c = cost[j] + enter[j]
+				best = j
+		if best >= 0:
+			field[i] = Vector2(best % w - i % w, best / w - i / w).normalized()
+	flows[f] = field
+
+
+func _add_danger(at: Vector2, amount: float, radius: int) -> void:
+	var c := Vector2i(at.round())
+	for dy: int in range(-radius, radius + 1):
+		for dx: int in range(-radius, radius + 1):
+			var q := c + Vector2i(dx, dy)
+			if grid.in_bounds(q):
+				danger[grid.index_of(q)] += amount / (1.0 + dx * dx + dy * dy)
 
 
 func _hp_level(c: Vector2i) -> int:
@@ -477,6 +530,7 @@ func _start_night() -> void:
 	if phase != "day":
 		return
 	phase = "night"
+	danger.fill(0.0)
 	to_spawn = WAVE_SIZE[night - 1]
 	_spawn_acc = 0.0
 	scare_cooldown = 0.0
@@ -527,6 +581,8 @@ func _add_raider(at: Vector2) -> void:
 	kind[i] = t
 	hp[i] = TYPE_HP[t]
 	courage[i] = _rng.randf_range(0.7, 1.0)
+	# Caution: a rough bell curve over -5..+5, so most are near 0.
+	caution[i] = clampi(5 + _rng.randi_range(-3, 3) + _rng.randi_range(-2, 2), 0, 10)
 	fleeing[i] = 0
 	flee_t[i] = 0.0
 	born[i] = _night_time
@@ -550,6 +606,7 @@ func _remove_raider(i: int) -> void:
 		hp[i] = hp[n]
 		courage[i] = courage[n]
 		fleeing[i] = fleeing[n]
+		caution[i] = caution[n]
 		flee_t[i] = flee_t[n]
 		born[i] = born[n]
 		stepped_at[i] = stepped_at[n]
@@ -604,7 +661,7 @@ func _step(from: int, to: int, dt: float) -> void:
 		var b := bucket_of[i]
 		var t := kind[i]
 		var c := courage[i]
-		c -= (shock[b] * SHOCK_FEAR + fear[b] * CONTAGION) * TYPE_FEAR[t] * dt
+		c -= (shock[b] * SHOCK_FEAR + fear[b] * CONTAGION) * TYPE_FEAR[t] * (1.0 + (caution[i] - 5) * CAUTION_FEAR) * dt
 		c = minf(1.0, c + RECOVER * dt)
 		courage[i] = maxf(0.0, c)
 		if not fleeing[i] and c < PANIC_AT:
@@ -614,7 +671,7 @@ func _step(from: int, to: int, dt: float) -> void:
 			flee_t[i] = 0.0
 		var cx := clampi(roundi(p.x), 0, w - 1)
 		var cy := clampi(roundi(p.y), 0, MAP_H - 1)
-		var dir: Vector2 = flows[TYPE_FIELD[t]][cx + cy * w]
+		var dir: Vector2 = flows[_field_of(t, caution[i])][cx + cy * w]
 		var speed := SPEED
 		if fleeing[i]:
 			dir = flee_field[cx + cy * w]
@@ -679,6 +736,7 @@ func _shoot(s: Dictionary, delta: float, color: Color) -> void:
 		return
 	s["cooldown"] = 1.0 / float(s["rate"])
 	s["aim"] = (pos[i] - Vector2(s["pos"])).angle()
+	_add_danger(pos[i], DANGER_PER_SHOT, 1)
 	_tracers.append({"a": s["pos"], "b": pos[i], "t": 0.08, "color": color})
 	s["target"] = -1
 	s["best"] = 1e9
@@ -692,6 +750,7 @@ func _kill(i: int) -> void:
 	scrap += TYPE_SCRAP[kind[i]]
 	var b := bucket_of[i]
 	_splats.append({"p": pos[i], "t": 6.0})
+	_add_danger(pos[i], DANGER_PER_DEATH, 2)
 	for dy: int in [-1, 0, 1]:
 		for dx: int in [-1, 0, 1]:
 			var nb := b + dx + dy * _bw
@@ -756,10 +815,21 @@ func _night_frame(delta: float) -> void:
 	if _slice == 0:
 		for k: int in range(shock.size()):
 			shock[k] *= SHOCK_DECAY
-	_repath_timer -= delta
-	if _repath_dirty or (_repath_timer <= 0.0 and _fields_stale()):
-		_repath_timer = REPATH_SECONDS
+	_danger_decay_t += delta
+	if _danger_decay_t >= 1.0:
+		_danger_decay_t -= 1.0
+		for k: int in range(danger.size()):
+			danger[k] *= DANGER_DECAY
+	if _repath_dirty:
 		_build_flow()
+	else:
+		# Keep re-planning, one field at a time, so routes follow the danger
+		# and the damage done to walls without a big hitch.
+		_replan_wait -= 1
+		if _replan_wait <= 0:
+			_replan_wait = REPLAN_FRAMES
+			_plan_field(_replan_next)
+			_replan_next = (_replan_next + 1) % flows.size()
 	for s: Dictionary in turrets:
 		_shoot(s, delta, Color("#ffe27a"))
 	_shoot(keeper, delta, Color("#9fd0ff"))
@@ -810,6 +880,12 @@ func _draw_fx() -> void:
 	var blink := 0.5 + 0.5 * sin(map.time * 3.0)
 	_fx.draw_circle(bp, 3.0, Color("#ffd23a", 0.6 + 0.4 * blink))
 	_fx.draw_circle(bp, 14.0, Color("#ffd23a", 0.10 * blink))
+	if phase == "night" and danger.size() == grid.cell_count():
+		# Where the horde has learned it's dangerous: careful raiders avoid it.
+		for i: int in range(danger.size()):
+			if danger[i] > 0.4:
+				var dc := grid.cell_at_index(i)
+				_fx.draw_rect(Rect2(Vector2(dc) * TILE, Vector2(TILE, TILE)), Color(0.85, 0.15, 0.1, minf(0.22, danger[i] * 0.04)))
 	for f: Dictionary in _splats:
 		var p: Vector2 = f["p"] * TILE + Vector2(8, 10)
 		var al := clampf(float(f["t"]) / 2.0, 0.0, 0.75)
@@ -852,7 +928,7 @@ func _draw_fx() -> void:
 			var cell := sp
 			var pts := PackedVector2Array([Vector2(cell) * TILE + Vector2(8, 8)])
 			for _k: int in range(400):
-				var d: Vector2 = flows[0][grid.index_of(cell)]
+				var d: Vector2 = flows[_field_of(0, 5)][grid.index_of(cell)]
 				if d == Vector2.ZERO:
 					break
 				cell += Vector2i(d.round())
@@ -947,6 +1023,7 @@ Left-click places. Watch the red line bend as you build: lead the horde past you
 
 [b]NIGHT[/b]
 Turrets and your keeper (blue) fire on their own. Kills pay scrap and frighten nearby raiders; frightened ones turn pale, run for the edge and leave.
+Every raider has a personality from reckless to careful. Where they die and get shot, the ground turns [color=#ff9a80]red[/color] (danger): careful raiders reroute round it, reckless ones charge on.
 [b]Left-click[/b]: keeper's shout, scares raiders there (8 s cooldown)
 [b]Right-click[/b]: move the keeper    [b]Space[/b]: pause    [b]F[/b]: fast
 

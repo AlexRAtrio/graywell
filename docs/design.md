@@ -146,11 +146,13 @@ Each milestone ships with tests and leaves the game playable; Àlex playtests ea
 |---|---|---|
 | R0 | **Spike:** horde on flow fields, density separation, panic spread, humanoid sprites, turrets, walls that reroute, break-or-bypass | Done (PR 5) |
 | R1 | **Playable loop:** day building, finite growing nights, scrap, win/lose, how-to-play card, colony-sim style, ragdolls, catapult, danger-aware personalities | Done (PR 5) |
-| R2 | **Building matters:** repair, floodlights, mines, cheap walls and drag-build, open designed level, snipers/officers/sappers, tested `FlowPlanner`, balance with simulated players (a walled funnel beats turret spam) | Done (PR 6) |
-| R3 | **Night and the keeper:** darkness and lights, keeper HP and abilities (flare, charge, fix), 8 nights with warlord boss nights, MG nest | In progress |
-| R4 | **Horde core:** move the rest of the horde step into a deterministic, tested `core/horde.gd` (fear, spawning, combat); headless stats for whole nights | Next |
-| R5 | **Campaign:** more levels, upgrades between nights, the night preview with type counts | |
-| R6 | **Art, sound, juice** | |
+| R2 | **Building matters:** repair, floodlights, mines, cheap walls and drag-build, open designed level, snipers/officers/sappers, tested `FlowPlanner`, balance with simulated players | Done (PR 6) |
+| R3 | **Night and the keeper:** darkness and lights, keeper HP and abilities, 8 nights with warlord boss nights, MG nest, scouts, guessed threats, survivor memory, fury, warband tempers, raiders that wreck defences | Done (PR 7) |
+| R4 | **Core and the big map:** the simulation in `core/horde_sim.gd` (deterministic, tested); a headless balance tool that plays whole campaigns with several build strategies; a much larger, more complex map with natural barriers, several chokepoints and approaches; upgrades between nights; a night preview with type counts | In progress |
+| R5 | **The horde adapts:** each night's makeup answers your last build, using what the survivors reported. Wall-heavy: more sappers and brutes. Turret-heavy: more snipers. Catapults: looser, more spread-out crowds. Lights: more officers. The night preview says what the horde is bringing and why ("they saw your walls"). | Next |
+| R6 | **Economy and the town:** scavenging runs by day (send the keeper or survivors out to a marked spot for scrap, risking an early raid); survivors you rescue on the map and assign as gunners (a manned turret fires faster), repairers (fix by night) or scouts (reveal the spawn points' tempers); a power budget from a generator that floodlights and the MG draw on, so lighting is a choice | |
+| R7 | **Weather and terrain events:** fog that shortens every defence's range and the horde's sight (scouts matter more); rain that slows the horde and dims lights; snow that slows both; bridges and gates the horde can break to open a new route, or that you can blow to close one | |
+| R8 | **Feel:** sound (gunfire, boulders, screams, a dawn horn), screen shake, hit flashes, building sprites, title and game-over screens | Started in R4 |
 
 ## 10. Open questions
 

@@ -115,7 +115,7 @@ const UPGRADES := {
 # The adaptive horde: each night's makeup answers what it knows of your
 # defences. How much it adapts grows with what last night's survivors told it.
 const ADAPT_BASE := 0.4
-const TYPE_NAMES := ["grunts", "brutes", "snipers", "officers", "sappers"]
+const TYPE_NAMES := ["drones", "crushers", "spitters", "overseers", "bloaters"]
 # Power: the beacon gives BEACON_POWER, each generator its "power". Lights and
 # MG nests draw POWER_USE each; when demand is over supply, the ones nearest
 # the beacon stay on and the rest go dark (no light, no fire).
@@ -344,7 +344,7 @@ func _check_pickups() -> void:
 			scrap += int(cache["scrap"])
 			noise += 1
 			events.append(["crash", kp])
-			messages.append("+%d scrap. The noise will draw about %d more raiders tonight." % [int(cache["scrap"]), roundi(WAVE_SIZE[night - 1] * NOISE_PER_CACHE)])
+			messages.append("+%d scrap. The noise will draw about %d more aliens tonight." % [int(cache["scrap"]), roundi(WAVE_SIZE[night - 1] * NOISE_PER_CACHE)])
 	for c: Vector2i in stranded.duplicate():
 		if kp.distance_to(Vector2(c)) < 1.5:
 			stranded.erase(c)
@@ -491,13 +491,13 @@ func plan_wave() -> void:
 		var biggest := maxf(maxf(walls, guns), maxf(cats, lit))
 		if biggest > 0.05:
 			if biggest == walls:
-				wave_reason = "They know about your walls: more sappers and brutes."
+				wave_reason = "They know about your walls: more bloaters and crushers."
 			elif biggest == guns:
-				wave_reason = "They know about your guns: more snipers."
+				wave_reason = "They know about your guns: more spitters."
 			elif biggest == cats:
-				wave_reason = "They know about your catapults: brutes and snipers to rush them."
+				wave_reason = "They know about your catapults: crushers and spitters to rush them."
 			else:
-				wave_reason = "They know about your lights: more officers to steady them."
+				wave_reason = "They know about your lights: more overseers to steady them."
 			if _intel_share < 0.2:
 				wave_reason += " (Few got back last night, so it's mostly a guess.)"
 	var sum := 0.0
@@ -764,7 +764,7 @@ func _start_night() -> void:
 	for k: String in cooldowns:
 		cooldowns[k] = 0.0
 	_flares.clear()
-	messages.append(("BOSS NIGHT %d: about %d raiders, and a warlord." if night in BOSS_NIGHTS else "Night %d: about %d raiders.") % [night, to_spawn])
+	messages.append(("BOSS NIGHT %d: about %d aliens, and a overlord." if night in BOSS_NIGHTS else "Night %d: about %d aliens.") % [night, to_spawn])
 
 
 func _end_night() -> void:
@@ -826,7 +826,7 @@ func _spawn_tick(delta: float) -> void:
 			boss[w] = 1
 			courage[w] = 1.0
 			caution[w] = 0
-			messages.append("The WARLORD has arrived! He rallies his raiders: kill him and the horde breaks.")
+			messages.append("The OVERLORD has arrived! It rallies his aliens: kill it and the horde breaks.")
 
 
 func _add_raider(at: Vector2) -> void:
@@ -1110,7 +1110,7 @@ func _kill(i: int, push_dir: Vector2 = Vector2.ZERO, blast: float = 1.0) -> void
 		for k: int in range(3):
 			_scare(pos[i], 10.0, true)
 		_blasts.append({"p": pos[i], "t": 0.0, "r": 3.0})
-		messages.append("The warlord is dead! The horde's nerve breaks. (+%d scrap)" % WARLORD_SCRAP)
+		messages.append("The overlord is dead! The horde's nerve breaks. (+%d scrap)" % WARLORD_SCRAP)
 	var b := bucket_of[i]
 	_corpse(pos[i], push_dir, kind[i], blast)
 	_add_danger(pos[i], DANGER_PER_DEATH, 2)
@@ -1277,7 +1277,7 @@ func _maybe_fury(at: Vector2, dead: int) -> void:
 			took += 1
 	if took >= 10:
 		events.append(["roar", at])
-		messages.append("%d raiders are pressing on through the slaughter!" % took)
+		messages.append("%d aliens are pressing on through the slaughter!" % took)
 
 
 ## The keeper's shout: a burst of fear where you click (night, on a cooldown).

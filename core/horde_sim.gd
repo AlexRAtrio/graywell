@@ -53,14 +53,14 @@ const DAWN_SCRAP := 120        # paid at dawn, plus 40 per night survived
 const TYPE_FIELD := [0, 1, 0, 0, 2]
 const FIELD_BREAK_MULT := [1.0, 0.25, 0.03]
 const TYPE_DPS := [1.0, 4.0, 0.5, 1.0, 0.0]
-const BREAK_COST := 0.4
+const BREAK_COST := 0.2
 const REPATH_SECONDS := 1.5
 # Personality: each raider gets a caution score from -5 (reckless) to +5
 # (careful). It sets how many tiles of detour they'd walk to avoid one unit of
 # danger, and how easily they scare. Raiders share one flow field per
 # (break group, caution band), re-planned all night as the danger map changes.
 const CAUTION_BANDS := [-5, -2, 2, 5]      # band edges: reckless, steady, careful
-const BAND_DANGER_WEIGHT := [0.2, 1.5, 4.0]
+const BAND_DANGER_WEIGHT := [0.0, 1.0, 3.0]
 const CAUTION_FEAR := 0.08                 # fear multiplier per caution point
 const DANGER_PER_DEATH := 2.5
 const DANGER_PER_SHOT := 0.15              # cells a shooter fires into get warier
@@ -138,6 +138,7 @@ const GUNNER_RATE := 1.6
 # Massing: a warband stops at a staging point just outside the reach of your
 # defences until enough of it has gathered, then charges all at once.
 const STAGE_MARGIN := 4.0       # tiles outside the defences' reach
+const STAGE_RADIUS := 5.0       # how far from the staging point they gather
 const RUSH_SIZE := 25           # gathered aliens that trigger a charge
 const RUSH_SHARE := 0.15        # ...or this share of the warband's night
 const RUSH_WAIT := 8.0          # seconds after the first arrives before charging anyway
@@ -1045,7 +1046,9 @@ func _step(from: int, to: int, dt: float) -> void:
 					if p.distance_squared_to(Vector2(lc)) < 1.0:
 						_damage_structure(lc, maxf(TYPE_DPS[t], 0.5) * dt)
 						speed = 0.0
-					else:
+					elif _clear_line(p, Vector2(lc)):
+						# Only when it can actually get there: a gun up on a cliff
+						# would just have them pacing along the foot of it.
 						dir = (Vector2(lc) - p).normalized()
 		if scout[i] != 0 and not fleeing[i]:
 			speed = SCOUT_SPEED
@@ -1059,7 +1062,9 @@ func _step(from: int, to: int, dt: float) -> void:
 		if holding[i] != 2 and not fleeing[i] and scout[i] == 0 and fury[i] <= 0.0 and boss[i] == 0 and group[i] < bands.size():
 			var st_d: int = bands[group[i]]["stage"]
 			var here := dist[cx + cy * w]
-			if st_d >= 0 and here >= 0 and here <= st_d:
+			# Only at the staging point itself: anyone who came another way
+			# carries on, or the whole swarm would stand in a ring round the base.
+			if st_d >= 0 and here >= 0 and here <= st_d and p.distance_squared_to(Vector2(bands[group[i]]["cell"])) < STAGE_RADIUS * STAGE_RADIUS:
 				if holding[i] == 0:
 					holding[i] = 1
 					bands[group[i]]["gathered"] = int(bands[group[i]]["gathered"]) + 1
@@ -1126,6 +1131,17 @@ func _step(from: int, to: int, dt: float) -> void:
 			keeper["best"] = kd
 			keeper["target"] = i
 		i += 1
+
+
+## Walkable all the way from a to b (structures at b count as reachable).
+func _clear_line(a: Vector2, b: Vector2) -> bool:
+	var steps := ceili(a.distance_to(b) * 2.0)
+	for k: int in range(1, steps):
+		var q := a.lerp(b, float(k) / steps)
+		var c := Vector2i(roundi(q.x), roundi(q.y))
+		if c != Vector2i(roundi(b.x), roundi(b.y)) and not _open(q) and not structures.has(c):
+			return false
+	return true
 
 
 func _open(p: Vector2) -> bool:

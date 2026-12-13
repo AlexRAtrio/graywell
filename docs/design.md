@@ -2,7 +2,7 @@
 
 *Working title. Formerly "Holdout", dropped because the name is crowded on Steam (see 0).*
 
-A 2D pixel-art hex game, built in **Godot 4**. One defender holds a beacon against waves of raiders. Every raider is driven by a single **stance meter**: it advances, takes cover, panics and comes back on its own. Breaking the raiders' nerve is a strategy in its own right, alongside killing them.
+An isometric pixel-art tactics game on square tiles, built in **Godot 4**. One defender holds a beacon against waves of raiders. Every raider is driven by a single **stance meter**: it advances, takes cover, panics and comes back on its own. Breaking the raiders' nerve is a strategy in its own right, alongside killing them.
 
 The simulation runs on a **fixed tick**, so the same core supports turn-based play and pausable real-time (see 2.1).
 
@@ -69,7 +69,7 @@ The core simulation advances in **fixed ticks**: 10 ticks = 1 second of game tim
 - **Decisions:** each raider re-runs its decision every `decision_interval` ticks (default 5, staggered per raider so they don't all think on the same tick).
 - **Commitment:** a chosen action is kept for at least `commit_ticks` (default 5) unless a new event hits the raider. This prevents twitching between options.
 - **Movement and actions take ticks:**
-  - moving one hex: 4 ticks
+  - moving one tile: 3 ticks
   - aiming and firing: 3 ticks
   - reloading: 10 ticks
 
@@ -115,7 +115,7 @@ Scrap comes from kills (full value) and routs (half value). After the last night
 1. **Update belief.** If it can see a threat, it records the threat's position. Threats are the keeper, turrets and decoys.
 2. **Apply per-turn modifiers** (table 3.4) to S.
 3. **Generate candidates:**
-   - move to any reachable hex (including holding)
+   - move to any reachable tile (including holding)
    - shoot a visible target
    - reload
    - special actions by type (demolish, throw a grenade, …)
@@ -134,11 +134,11 @@ Scrap comes from kills (full value) and routs (half value). After the last night
 
 The band decides *how brave* the raider is. Utility decides *what useful thing* it does at that level of bravery.
 
-### 3.3 Position values (Δ for ending a turn on a hex)
+### 3.3 Position values (Δ for ending a turn on a tile)
 
 These are judged against the raider's **belief** about threats, not the truth.
 
-| Hex | Δ |
+| Tile | Δ |
 |---|---|
 | Open ground, visible to any known threat | −3 |
 | Crates / sandbags, visible | 0 |
@@ -156,10 +156,10 @@ Action modifiers: firing −1 (it exposes you), reloading while visible −2.
 |---|---|
 | Hit | −20 × sensitivity |
 | Shot at, missed | −5 × sensitivity |
-| Ally killed within 5 hexes | −10 × sensitivity |
-| Officer killed within 5 hexes | −15 |
+| Ally killed within 5 tiles | −10 × sensitivity |
+| Officer killed within 5 tiles | −15 |
 | Stepped on a mine | −15 |
-| Mine went off within 2 hexes | −5 |
+| Mine went off within 2 tiles | −5 |
 | Adjacent to an ally who was hit (suppression) | −2 |
 | Saw the keeper reload | +5 |
 | Saw the keeper get hit | +5 |
@@ -169,7 +169,7 @@ Action modifiers: firing −1 (it exposes you), reloading while visible −2.
 | Wounded | −2 |
 | In a machine-gun nest's cone | −2 |
 | Ally adjacent | +1 |
-| Officer within 2 hexes | +2 |
+| Officer within 2 tiles | +2 |
 | Outnumbering (3 or more raiders alive) | +1 |
 | Lost track of every threat for 3+ turns | +1 |
 
@@ -188,7 +188,7 @@ Each raider keeps:
 - **Updates:** a threat's entry updates when the raider sees it, or when that threat fires (everyone hears gunfire).
 - **Decoys:** a seen decoy registers as the keeper. A raider can't tell them apart until the decoy is destroyed or expires.
 - **Forgetting:** an entry not refreshed for 6 turns is dropped.
-- **Scouts:** they broadcast their beliefs to every raider within 6 hexes.
+- **Scouts:** they broadcast their beliefs to every raider within 6 tiles.
 
 ### 3.7 Personalities (initial values)
 
@@ -198,7 +198,7 @@ Each raider keeps:
 | Berserker | 3 | −25 | 6 | 0.5 | 3 | 4 | keeper | — |
 | Sniper | 1 | +20 | 3 | 1.3 | 2 | 11 | beacon | +15% accuracy |
 | Officer | 3 | +5 | 4 | 0.8 | 2 | 6 | beacon | aura +2/turn to allies within 2 |
-| Scout | 1 | +10 | 4 | 1.2 | 3 | 6 | keeper | shares beliefs within 6 hexes |
+| Scout | 1 | +10 | 4 | 1.2 | 3 | 6 | keeper | shares beliefs within 6 tiles |
 | Engineer | 2 | 0 | 3 | 1.0 | 2 | 5 | nearest structure | demolishes an adjacent structure (1 turn) |
 | Grenadier | 2 | −5 | 4 | 1.0 | 2 | 4 (arc) | keeper | grenade ignores cover bonus, damages walls |
 
@@ -206,9 +206,11 @@ Each raider keeps:
 
 ## 4. Map and terrain
 
-- **Grid:** odd-r offset hex grid, pointy-top; about 13×11 hexes for the first version.
-- **Line of sight:** a hex line between centres, blocked by rock and walls.
-- **Cover:** comes from the hex you stand on. Crates/sandbags −25% to be hit, ruins/hard cover −45%.
+- **Grid:** square tiles with 8-way movement (diagonals may not cut a blocked corner). Distance is Chebyshev (a diagonal step costs 1).
+- **Levels:** hand-made text maps in `levels/` (first one: `ridge.txt`, 28×22, a beacon on a rock-ringed plateau above a ruined town, pines and a frozen pond). One character per tile; the legend is in `core/level.gd`. Ground symbols (snow, road, ice) are cosmetic.
+- **View:** isometric, 32×16 diamonds, objects depth-sorted by x+y, camera with pan and zoom. The grid is hidden except for highlighted tiles.
+- **Line of sight:** a sampled line between tile centres, blocked by rock and walls; symmetric, and adjacent tiles always see each other.
+- **Cover:** comes from the tile you stand on. Crates/sandbags −25% to be hit, ruins/hard cover −45%.
 - **Hit chance:** `clamp(0.92 + accuracy − 0.07 × distance − cover, 0.05, 0.95)`. Raiders get ×0.75.
 
 | Terrain | Passable | Blocks LOS | Cover |
@@ -229,7 +231,7 @@ Each raider keeps:
 
 - **Stats:** HP 10, rifle 6 rounds, range 9.
 - **2 action points a turn:**
-  - move (up to 2 hexes) = 1 AP
+  - move (up to 2 tiles) = 1 AP
   - shoot = 1 AP
   - reload = 1 AP
   - repair an adjacent structure = 2 AP
@@ -246,9 +248,9 @@ There are deliberately few of them. Each one changes how raiders behave, not onl
 | **Crates** | 5 | 3 | Light cover. Both sides can use it. |
 | **Wall segment** | 8 | 6 | Blocks movement and LOS. Can't seal the beacon off. |
 | **Machine-gun nest** | 30 | 4 | Auto-fires at one raider in a 60° cone (range 6, 30% hit). Every raider in the cone takes −2 per turn. Its job is pinning, not killing. Raiders treat it as a threat. |
-| **Floodlight** | 15 | 2 | Lights a cone (range 5). Lit hexes never count as hidden, so raiders lose their safe spots there. Raiders may shoot it out. |
+| **Floodlight** | 15 | 2 | Lights a cone (range 5). Lit tiles never count as hidden, so raiders lose their safe spots there. Raiders may shoot it out. |
 | **Holo-decoy** | 12 | 1 | Projects the keeper for 3 enemy turns. Raiders that see it believe it's you: they take cover against it and shoot at it. Use it to flank. |
-| **Mine** | 10 | — | Hidden. 2 damage to whoever enters, −15 to them, −5 within 2 hexes. |
+| **Mine** | 10 | — | Hidden. 2 damage to whoever enters, −15 to them, −5 within 2 tiles. |
 | **Barbed wire** | 6 | — | Costs +1 to enter; −2 per turn to anyone standing in it. |
 
 **Upgrades** (one tier each to start):
@@ -297,14 +299,14 @@ There are deliberately few of them. Each one changes how raiders behave, not onl
 
 ## 9. UI essentials
 
-- The board fills the screen; pixel art at an integer scale.
+- The map fills the screen behind a thin overlay UI; pixel art at an integer scale, drawn in Pixelwright and exported to `art/` (one PNG per key; missing keys fall back to placeholder shapes).
 - **Meter pip** above each raider: green inside its band, red shaken, blue restless, yellow panicking.
 - **Inspector** for the selected raider:
   - meter, band and current mood
   - its last decision, as a list of candidates with Δ, S′ and distance from T
   - the reason it chose what it did
   - events since its last turn
-- **AI view toggle:** tints the selected raider's candidate hexes (band / too scared / too comfortable) and outlines its choice.
+- **AI view toggle:** tints the selected raider's candidate tiles (band / too scared / too comfortable) and outlines its choice.
 - **Mobile-friendly:** tap to select, tap again to fire, 44 px buttons.
 
 ---
@@ -327,7 +329,8 @@ There are deliberately few of them. Each one changes how raiders behave, not onl
 ```
 project.godot
 core/                     # NO Node, NO scene, NO Input, NO randf(): only injected RNG
-  hex_grid.gd             # odd-r coords, distance, neighbours, LOS, pathing (own BFS/A*)
+  tile_grid.gd            # square tiles, distance, neighbours, LOS, pathing (own BFS)
+  level.gd                # parses hand-made level text files
   rng.gd                  # seeded RNG wrapper (RandomNumberGenerator with fixed seed), passed in
   game_state.gd           # all state; to_dict()/from_dict() for saves and replays
   sim.gd                  # step(state, commands) → events; advances 1 tick
@@ -343,7 +346,7 @@ config/
   raiders.json            # personality table (3.7)
 game/                     # Godot presentation layer
   main.tscn / main.gd     # owns GameState, runs the tick loop, mode switch (turn / real-time)
-  board/                  # TileMapLayer (hex layout), unit sprites, tweens between ticks
+  board/                  # iso_view.gd: isometric drawing, depth sort, unit lerps between ticks
   ui/                     # HUD, inspector panel, AI-view overlay, build menu, wave preview
   fx/                     # tracers, floating numbers, screen shake, sound
 tests/                    # gdUnit4 suites against core/ only
@@ -358,7 +361,7 @@ tools/
 - **Presentation is one-way:** `game/` reads state and the event list after each tick and animates it. Visuals may tween between ticks, but they never change state.
 - **Decision records:** the AI returns its whole decision record. The inspector shows it and tests assert on it.
 - **Config:** all balance numbers are loaded from `config/*.json` at startup, and hot-reloaded in debug builds.
-- **Pathing and LOS** live in `core/hex_grid.gd`, not Godot's AStar or physics, so they run headless and deterministically. `TileMapLayer` (hex layout, offset axis vertical) is only for drawing and for mapping mouse clicks to cells.
+- **Pathing and LOS** live in `core/tile_grid.gd`, not Godot's AStar or physics, so they run headless and deterministically. The isometric view only draws and maps mouse clicks to cells.
 - **Working with Claude Code:**
   - `.gd` and `.tscn` files are plain text, so Claude Code can edit them. It can't see the editor, so a human checks layout and visuals.
   - Keep scenes small and build more of the UI in code than usual.
@@ -376,8 +379,8 @@ Each milestone ships with tests and leaves the game playable.
 | M1 | **Port the prototype** to the tick core: grid, LOS, keeper, grunts, sandbags, stance AI, inspector; turn-based mode | Tests: LOS cases; a hit grunt retreats to cover and returns after ≤ 8 turns (80 ticks); the sniper settles at its target and fires from cover. Determinism test passes (same seed + same commands = same game). |
 | M2 | **2 AP turns, day/night loop, scrap, wave preview** | A full 3-night run is playable; scrap totals match the rules. |
 | M3 | **Routing and veterans** | Panic triggers at −60, hysteresis at −40, a routed raider exits at the edge, veterans spawn next night at S −20. |
-| M4 | **Buildables, part 1:** walls (with the no-seal check), machine-gun nest, floodlight, decoy | Decoy test: raiders that saw it aim at it and take cover against it. Floodlight test: lit hexes never count as hidden. Seal test: a wall that would cut every path is refused. |
-| M5 | **New raiders:** officer, scout, engineer. Plus a **real-time mode spike** (pausable, 1×/2×) on the same core | Killing the officer drops nearby raiders by 15; a scout's sighting reaches allies within 6 hexes. Real-time mode plays a full night without twitching (commitment works), and a playtest decides the default mode. |
+| M4 | **Buildables, part 1:** walls (with the no-seal check), machine-gun nest, floodlight, decoy | Decoy test: raiders that saw it aim at it and take cover against it. Floodlight test: lit tiles never count as hidden. Seal test: a wall that would cut every path is refused. |
+| M5 | **New raiders:** officer, scout, engineer. Plus a **real-time mode spike** (pausable, 1×/2×) on the same core | Killing the officer drops nearby raiders by 15; a scout's sighting reaches allies within 6 tiles. Real-time mode plays a full night without twitching (commitment works), and a playtest decides the default mode. |
 | M6 | **Mines, wire, grenadier, upgrades, boss night, win after 8 nights** | Feature-complete vertical slice. |
 | M7 | **Headless balancing** | `tools/headless_sim.gd` runs 1,000 games with `--headless` and writes the metrics in 12 to CSV. |
 | M8 | **Pixel art pass, sound, juice** | Looks and feels finished. |

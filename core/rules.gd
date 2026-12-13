@@ -6,18 +6,18 @@ extends RefCounted
 
 static func cover(config: GameConfig, terrain: int) -> float:
 	match terrain:
-		HexGrid.Terrain.SANDBAGS:
+		TileGrid.Terrain.SANDBAGS:
 			return config.num("combat.light_cover", 0.25)
-		HexGrid.Terrain.RUINS:
+		TileGrid.Terrain.RUINS:
 			return config.num("combat.hard_cover", 0.45)
 	return 0.0
 
 
 ## clamp(base + accuracy - per_hex * distance - cover, min, max), x0.75 for raiders.
-static func hit_chance(config: GameConfig, grid: HexGrid, from: Vector2i, to: Vector2i,
+static func hit_chance(config: GameConfig, grid: TileGrid, from: Vector2i, to: Vector2i,
 		accuracy: float, shooter_is_raider: bool) -> float:
 	var p := (config.num("combat.base_hit", 0.92) + accuracy
-		- config.num("combat.per_hex_penalty", 0.07) * HexGrid.distance(from, to)
+		- config.num("combat.per_hex_penalty", 0.07) * TileGrid.distance(from, to)
 		- cover(config, grid.get_terrain(to)))
 	p = clampf(p, config.num("combat.min_hit", 0.05), config.num("combat.max_hit", 0.95))
 	if shooter_is_raider:
@@ -30,7 +30,7 @@ static func clamp_stance(config: GameConfig, value: float) -> float:
 
 
 ## True if any threat the raider believes in can see `cell`.
-static func exposed_to_beliefs(config: GameConfig, grid: HexGrid, raider: RaiderState,
+static func exposed_to_beliefs(config: GameConfig, grid: TileGrid, raider: RaiderState,
 		cell: Vector2i) -> bool:
 	var exposure := config.integer("belief.exposure_range", 10)
 	for key: String in raider.known_threats.keys():
@@ -42,18 +42,18 @@ static func exposed_to_beliefs(config: GameConfig, grid: HexGrid, raider: Raider
 
 ## Stance change for spending a turn on `cell`, judged against the raider's
 ## beliefs (table 3.3). Returns {"delta": float, "label": String}.
-static func position_value(config: GameConfig, grid: HexGrid, raider: RaiderState,
+static func position_value(config: GameConfig, grid: TileGrid, raider: RaiderState,
 		cell: Vector2i) -> Dictionary:
 	if raider.known_threats.is_empty():
 		return {"delta": config.num("position_deltas.no_known_threats", 1), "label": "no threats known"}
 	if not exposed_to_beliefs(config, grid, raider, cell):
 		return {"delta": config.num("position_deltas.hidden", 3), "label": "hidden"}
 	match grid.get_terrain(cell):
-		HexGrid.Terrain.SANDBAGS:
+		TileGrid.Terrain.SANDBAGS:
 			return {"delta": config.num("position_deltas.light_cover_visible", 0), "label": "sandbags, exposed"}
-		HexGrid.Terrain.RUINS:
+		TileGrid.Terrain.RUINS:
 			return {"delta": config.num("position_deltas.hard_cover_visible", 2), "label": "ruins, exposed"}
-		HexGrid.Terrain.BEACON:
+		TileGrid.Terrain.BEACON:
 			return {"delta": config.num("position_deltas.open_visible", -3), "label": "beacon, exposed"}
 	return {"delta": config.num("position_deltas.open_visible", -3), "label": "open, exposed"}
 
@@ -64,7 +64,7 @@ static func turn_modifiers(config: GameConfig, state: GameState, raider: RaiderS
 	if raider.hp < raider.max_hp:
 		mods.append({"label": "Wounded", "delta": config.num("turn_modifiers.wounded", -2)})
 	for other: RaiderState in state.raiders:
-		if other != raider and HexGrid.distance(other.cell, raider.cell) == 1:
+		if other != raider and TileGrid.distance(other.cell, raider.cell) == 1:
 			mods.append({"label": "Ally adjacent", "delta": config.num("turn_modifiers.ally_adjacent", 1)})
 			break
 	if state.raiders.size() >= config.integer("turn_modifiers.outnumbering_min_alive", 3):

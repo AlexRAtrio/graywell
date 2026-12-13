@@ -15,6 +15,12 @@ var goal := Vector2i.ZERO
 var structure_hp := {}
 ## Danger per cell index, from deaths and gunfire. Callers add and decay it.
 var danger := PackedFloat32Array()
+## What the horde remembers from earlier nights (told by survivors). Counts
+## like danger but doesn't fade during a night.
+var known := PackedFloat32Array()
+## Everything marked as dangerous this night, without fading: what a
+## survivor could tell the others.
+var witnessed := PackedFloat32Array()
 ## Steps from the goal ignoring structures and danger (-1: unreachable).
 var dist := PackedInt32Array()
 ## Unit step toward the nearest map edge, for raiders running away.
@@ -31,6 +37,10 @@ func _init(tile_grid: TileGrid, goal_cell: Vector2i, structures: Dictionary = {}
 	structure_hp = structures
 	danger.resize(grid.cell_count())
 	danger.fill(0.0)
+	known.resize(grid.cell_count())
+	known.fill(0.0)
+	witnessed.resize(grid.cell_count())
+	witnessed.fill(0.0)
 	rebuild_static()
 
 
@@ -90,7 +100,7 @@ func enter_costs(break_cost: float, danger_weight: float) -> PackedFloat32Array:
 	enter.fill(1.0)
 	if danger_weight > 0.0:
 		for i: int in range(count):
-			var d := danger[i]
+			var d := danger[i] + known[i]
 			if d > 0.05:
 				enter[i] += d * (1.0 + 0.15 * d) * danger_weight
 	for c: Vector2i in structure_hp:
@@ -182,7 +192,35 @@ func add_danger(at: Vector2, amount: float, radius: int) -> void:
 		for dx: int in range(-radius, radius + 1):
 			var q := c + Vector2i(dx, dy)
 			if grid.in_bounds(q):
-				danger[grid.index_of(q)] += amount / (1.0 + dx * dx + dy * dy)
+				var add := amount / (1.0 + dx * dx + dy * dy)
+				danger[grid.index_of(q)] += add
+				witnessed[grid.index_of(q)] += add
+
+
+## What the horde guesses rather than saw: a flat patch of danger with a
+## soft edge, e.g. the probable reach of a gun it can't see, or the
+## neighbourhood of a catapult strike.
+func add_threat_area(center: Vector2, radius: float, amount: float) -> void:
+	var r := ceili(radius)
+	var c := Vector2i(center.round())
+	for dy: int in range(-r, r + 1):
+		for dx: int in range(-r, r + 1):
+			var q := c + Vector2i(dx, dy)
+			if not grid.in_bounds(q):
+				continue
+			var d := Vector2(q).distance_to(center)
+			if d <= radius:
+				var add := amount * clampf((radius - d) / 1.5, 0.0, 1.0)
+				danger[grid.index_of(q)] += add
+				witnessed[grid.index_of(q)] += add
+
+
+## End of a night: survivors pass on a share (0..1) of what was witnessed.
+## Older knowledge halves each night, so a changed defence is learned anew.
+func remember(share: float, cap: float = 8.0) -> void:
+	for i: int in range(known.size()):
+		known[i] = minf(cap, known[i] * 0.5 + witnessed[i] * share)
+	witnessed.fill(0.0)
 
 
 func clear_danger() -> void:

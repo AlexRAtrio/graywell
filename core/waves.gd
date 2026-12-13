@@ -1,7 +1,6 @@
 class_name Waves
 extends RefCounted
-## Wave composition and spawning. M1 keeps the prototype's ramp; M2 replaces it
-## with nights, previews and veterans.
+## Wave composition, the wave preview, and spawning. One wave per night.
 
 
 ## Raider types for a wave, in spawn order.
@@ -17,6 +16,24 @@ static func composition(wave: int) -> Array[String]:
 	for i: int in range(snipers):
 		types.append("sniper")
 	return types
+
+
+## How many raiders of each type come on a night, in first-seen order.
+static func preview(wave: int) -> Dictionary:
+	var counts := {}
+	for t: String in composition(wave):
+		counts[t] = int(counts.get(t, 0)) + 1
+	return counts
+
+
+## The preview as text, e.g. "3 Grunts, 1 Berserker".
+static func preview_text(wave: int) -> String:
+	var parts: Array[String] = []
+	var counts := preview(wave)
+	for t: String in counts:
+		var n: int = counts[t]
+		parts.append("%d %s%s" % [n, t.capitalize(), "" if n == 1 else "s"])
+	return ", ".join(parts)
 
 
 ## Spawns the wave on open edge cells away from the keeper. Raiders arrive

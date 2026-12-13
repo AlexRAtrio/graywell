@@ -90,7 +90,7 @@
     "rounds": 6,
     "range": 9,
     "action_points": 2,
-    "move_hexes_per_ap": 3,
+    "move_tiles_per_ap": 2,
     "cost_move": 1,
     "cost_shoot": 1,
     "cost_reload": 1,
@@ -101,8 +101,7 @@
     "hp": 5
   },
   "build": {
-    "free_sandbags_per_wave": 2,
-    "sandbag_radius": 3
+    "radius": 6
   },
   "structures": {
     "crates": {
@@ -148,6 +147,7 @@
     "wall_bonus_hp": 3
   },
   "economy": {
+    "start_scrap": 10,
     "rout_fraction": 0.5,
     "call_early_bonus_pct": 10,
     "call_early_flat": 5

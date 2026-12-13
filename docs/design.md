@@ -274,6 +274,8 @@ There are deliberately few of them. Each one changes how raiders behave, not onl
 | Officer | 25 | 12 |
 
 - **Call early:** starting the night before the build timer runs out pays +10% scrap for that night (if there's a timer; otherwise a flat +5).
+- **Starting scrap:** 10. **Day building (M2):** crates only, on open ground within 6 tiles of the beacon; a build can be taken back during the same day for a full refund. The keeper can be placed on any passable tile during the day.
+- **Turns (M2):** keeper actions happen at once and cost AP; when the AP run out, or the keeper ends the turn, the 10-tick turn plays out and the AP refill.
 - **Boss nights** (every 4th night): a foreman (an officer variant with an aura radius of 3) with a bodyguard squad. It's a puzzle about the meter more than about damage.
 - **Escalation:** later nights mix in new types and more veterans, not just more HP.
 - **Win:** survive N nights. The first target is 8.

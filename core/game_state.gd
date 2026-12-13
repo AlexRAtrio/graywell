@@ -18,8 +18,15 @@ var wave: int = 1
 var phase: String = PHASE_BUILD
 ## Ticks still to simulate in the current turn. The keeper can act only at 0.
 var turn_ticks_left: int = 0
-var sandbags_left: int = 0
 var outcome: String = ""
+## True once the last night is cleared.
+var won: bool = false
+
+## Scrap to spend in the day; scrap earned in the current (or last) night.
+var scrap: int = 0
+var night_scrap: int = 0
+## Structures the keeper built: cell -> kind ("crates").
+var built: Dictionary = {}
 
 var beacon_cell: Vector2i = Vector2i(6, 5)
 var beacon_hp: int = 5
@@ -31,6 +38,9 @@ var keeper_max_hp: int = 10
 var keeper_ammo: int = 6
 var keeper_max_ammo: int = 6
 var keeper_range: int = 9
+## Action points left in the keeper's current turn.
+var keeper_ap: int = 2
+var keeper_max_ap: int = 2
 
 var raiders: Array[RaiderState] = []
 var next_raider_id: int = 1
@@ -67,13 +77,20 @@ static func empty(config: GameConfig, seed_value: int) -> GameState:
 	state.keeper_max_ammo = config.integer("keeper.rounds", 6)
 	state.keeper_ammo = state.keeper_max_ammo
 	state.keeper_range = config.integer("keeper.range", 9)
-	state.sandbags_left = config.integer("build.free_sandbags_per_wave", 2)
+	state.keeper_max_ap = config.integer("keeper.action_points", 2)
+	state.keeper_ap = state.keeper_max_ap
+	state.scrap = config.integer("economy.start_scrap", 10)
 	return state
 
 
 ## Turn number, counting from 1.
 func turn(ticks_per_turn: int = 10) -> int:
 	return floori(float(tick) / maxi(1, ticks_per_turn)) + 1
+
+
+## Nights to survive, from the config.
+static func nights_to_win(config: GameConfig) -> int:
+	return maxi(1, config.integer("waves.nights_to_win", 8))
 
 
 func keeper_can_act() -> bool:
@@ -118,11 +135,16 @@ func to_dict() -> Dictionary:
 	var raider_list: Array = []
 	for r: RaiderState in raiders:
 		raider_list.append(r.to_dict())
+	var built_list: Array = []
+	for cell: Vector2i in built:
+		built_list.append([cell.x, cell.y, built[cell]])
 	return {
 		"seed": game_seed, "rng_state": str(rng.get_state()), "grid": grid.to_dict(),
 		"tick": tick, "wave": wave, "phase": phase,
-		"turn_ticks_left": turn_ticks_left, "sandbags_left": sandbags_left,
-		"outcome": outcome,
+		"turn_ticks_left": turn_ticks_left,
+		"outcome": outcome, "won": won,
+		"scrap": scrap, "night_scrap": night_scrap, "built": built_list,
+		"keeper_ap": keeper_ap, "keeper_max_ap": keeper_max_ap,
 		"beacon_cell": [beacon_cell.x, beacon_cell.y],
 		"beacon_hp": beacon_hp, "beacon_max_hp": beacon_max_hp,
 		"keeper_cell": [keeper_cell.x, keeper_cell.y],
@@ -143,8 +165,14 @@ static func from_dict(data: Dictionary) -> GameState:
 	state.wave = int(data["wave"])
 	state.phase = str(data["phase"])
 	state.turn_ticks_left = int(data["turn_ticks_left"])
-	state.sandbags_left = int(data["sandbags_left"])
 	state.outcome = str(data["outcome"])
+	state.won = bool(data["won"])
+	state.scrap = int(data["scrap"])
+	state.night_scrap = int(data["night_scrap"])
+	for b: Variant in data["built"]:
+		state.built[Vector2i(int(b[0]), int(b[1]))] = str(b[2])
+	state.keeper_ap = int(data["keeper_ap"])
+	state.keeper_max_ap = int(data["keeper_max_ap"])
 	var bc: Array = data["beacon_cell"]
 	state.beacon_cell = Vector2i(int(bc[0]), int(bc[1]))
 	state.beacon_hp = int(data["beacon_hp"])

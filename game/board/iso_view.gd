@@ -19,7 +19,7 @@ var level: Level
 var hovered: Vector2i = TileGrid.NO_CELL
 var selected_id: int = -1
 var ai_view: bool = true
-## Tiles to highlight: where the keeper can move, or where sandbags can go.
+## Tiles to highlight: where the keeper can move, or where crates can go.
 var highlight: Dictionary = {}
 ## How far the sim is between ticks (0..1), to smooth movement.
 var tick_fraction: float = 0.0
@@ -212,7 +212,9 @@ func _object_key(cell: Vector2i) -> String:
 			return "sandbags"
 		"B":
 			return "beacon"
-	# Sandbags the keeper built during the game.
+	# Structures the keeper built.
+	if state.built.has(cell):
+		return str(state.built[cell])
 	if state.grid.get_terrain(cell) == TileGrid.Terrain.SANDBAGS:
 		return "sandbags"
 	return ""

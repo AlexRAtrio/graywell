@@ -17,6 +17,8 @@ var sim: Sim
 var state: GameState
 var selected_id: int = -1
 var ai_view: bool = true
+## Day tool: "crates" builds, "keeper" repositions the keeper.
+var build_tool: String = "crates"
 
 var _config_stamp: int = 0
 var _tick_timer: float = 0.0
@@ -58,7 +60,9 @@ func _new_game() -> void:
 	_log.clear()
 	_board.set_state(state, _level)
 	_center_camera_on(_board.cell_center(state.keeper_cell))
-	_add_log("Place %d sandbags near the beacon, then start wave 1." % state.sandbags_left)
+	build_tool = "crates"
+	_add_log("Night 1 of %d: %s. Build, then start the night." % [
+		GameState.nights_to_win(config), Waves.preview_text(state.wave)])
 	_refresh()
 
 
@@ -137,16 +141,28 @@ func _handle_events(events: Array[Dictionary]) -> void:
 				_board.add_float_text(state.beacon_cell, "-1", Palette.MOOD_PANIC)
 				var r := state.raider_by_id(int(e["id"]))
 				_add_log("%s sabotages the beacon." % (r.display_name() if r else "A raider"))
-			"sandbags":
-				_add_log("Sandbags placed.")
+			"built":
+				_add_log("Crates built. %d scrap left." % e["scrap"])
+			"removed":
+				_add_log("Crates taken back. %d scrap." % e["scrap"])
+			"keeper_placed":
+				pass
+			"scrap":
+				if str(e["reason"]).begins_with("Killed"):
+					_board.add_float_text(state.keeper_cell, "+%d scrap" % e["amount"], Palette.ACCENT)
 			"night_started":
-				_add_log("Wave %d: %d raiders inbound." % [e["wave"], e["count"]])
+				_add_log("Night %d: %d raiders inbound. +%d scrap for calling it." % [
+					e["wave"], e["count"], config.integer("economy.call_early_flat", 5)])
 			"night_cleared":
-				_add_log("Wave cleared. +%d HP. Place %d sandbags." % [
-					config.integer("keeper.heal_between_nights", 3), state.sandbags_left])
+				if state.phase == GameState.PHASE_BUILD:
+					_add_log("Night %d cleared: +%d scrap, +%d HP. Next: %s." % [e["wave"], e["scrap"],
+						config.integer("keeper.heal_between_nights", 3), Waves.preview_text(state.wave)])
 			"game_over":
-				var held := int(e["wave"]) - 1
-				_add_log("%s You held %d wave%s." % [e["reason"], held, "" if held == 1 else "s"])
+				if state.won:
+					_add_log(str(e["reason"]))
+				else:
+					var held := int(e["wave"]) - 1
+					_add_log("%s You held %d night%s." % [e["reason"], held, "" if held == 1 else "s"])
 
 
 func _add_log(text: String) -> void:
@@ -169,9 +185,19 @@ func _on_cell_clicked(cell: Vector2i) -> void:
 	if state.keeper_can_act() and sim.keeper_moves(state).has(cell):
 		_command({"type": "move", "cell": cell})
 		return
-	if sim.can_place_sandbags(state, cell):
-		_command({"type": "place_sandbags", "cell": cell})
-		return
+	if state.phase == GameState.PHASE_BUILD:
+		if build_tool == "keeper":
+			if sim.can_place_keeper(state, cell):
+				_command({"type": "place_keeper", "cell": cell})
+				build_tool = "crates"
+				_refresh()
+			return
+		if state.built.has(cell):
+			_command({"type": "remove", "cell": cell})
+			return
+		if sim.can_build(state, "crates", cell):
+			_command({"type": "build", "kind": "crates", "cell": cell})
+			return
 	selected_id = -1
 	_refresh()
 
@@ -194,6 +220,12 @@ func _reload() -> void:
 func _wait() -> void:
 	if state.keeper_can_act():
 		_command({"type": "wait"})
+
+
+func _set_tool(tool: String) -> void:
+	if state.phase == GameState.PHASE_BUILD:
+		build_tool = tool
+		_refresh()
 
 
 func _start_night() -> void:
@@ -281,6 +313,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_wait()
 		KEY_ENTER, KEY_KP_ENTER:
 			_start_night()
+		KEY_1:
+			_set_tool("crates")
+		KEY_2:
+			_set_tool("keeper")
 		KEY_V:
 			_toggle_ai_view()
 		KEY_TAB:
@@ -343,8 +379,9 @@ func _build_ui() -> void:
 	bar.add_theme_constant_override("separation", 4)
 	ui.add_child(bar)
 	for spec: Array in [
-		["fire", "Fire", _fire], ["reload", "Reload", _reload], ["wait", "Wait", _wait],
-		["start", "Start wave", _start_night], ["ai", "AI view", _toggle_ai_view],
+		["fire", "Fire", _fire], ["reload", "Reload", _reload], ["wait", "End turn", _wait],
+		["crates", "Crates", _set_tool.bind("crates")], ["keeper", "Move keeper", _set_tool.bind("keeper")],
+		["start", "Start night", _start_night], ["ai", "AI view", _toggle_ai_view],
 		["new", "Restart", _new_game],
 	]:
 		var button := Button.new()
@@ -354,6 +391,8 @@ func _build_ui() -> void:
 		button.pressed.connect(spec[2])
 		bar.add_child(button)
 		_buttons[spec[0]] = button
+	_buttons["crates"].toggle_mode = true
+	_buttons["keeper"].toggle_mode = true
 	_buttons["ai"].toggle_mode = true
 	_buttons["ai"].button_pressed = ai_view
 
@@ -385,9 +424,12 @@ func _refresh() -> void:
 		selected_id = -1
 	var tpt := sim.ticks_per_turn()
 	var ammo := "▮".repeat(state.keeper_ammo) + "▯".repeat(state.keeper_max_ammo - state.keeper_ammo)
-	var hud := "Wave %d   Turn %d   HP %d/%d   Ammo %s   Beacon %d/%d   Raiders %d" % [
-		state.wave, state.turn(tpt), maxi(0, state.keeper_hp), state.keeper_max_hp, ammo,
-		maxi(0, state.beacon_hp), state.beacon_max_hp, state.raiders.size()]
+	var ap := "●".repeat(state.keeper_ap) + "○".repeat(maxi(0, state.keeper_max_ap - state.keeper_ap))
+	var hud := "Night %d/%d   HP %d/%d   Ammo %s   Beacon %d/%d   Scrap %d" % [
+		state.wave, GameState.nights_to_win(config), maxi(0, state.keeper_hp), state.keeper_max_hp, ammo,
+		maxi(0, state.beacon_hp), state.beacon_max_hp, state.scrap]
+	if state.phase == GameState.PHASE_NIGHT:
+		hud += "   Turn %d   AP %s   Raiders %d" % [state.turn(tpt), ap, state.raiders.size()]
 	if not config.is_valid():
 		hud += "   CONFIG ERRORS"
 	_hud.text = hud
@@ -402,18 +444,24 @@ func _refresh() -> void:
 	_buttons["fire"].text = "Fire %d%%" % roundi(sim.keeper_hit_chance(state, selected) * 100) if can_fire else "Fire"
 	_buttons["reload"].disabled = not state.keeper_can_act() or state.keeper_ammo >= state.keeper_max_ammo
 	_buttons["wait"].disabled = not state.keeper_can_act()
-	_buttons["start"].visible = state.phase == GameState.PHASE_BUILD
-	_buttons["start"].text = "Start wave %d" % state.wave
+	var day := state.phase == GameState.PHASE_BUILD
+	_buttons["crates"].visible = day
+	_buttons["keeper"].visible = day
+	_buttons["crates"].text = "Crates %d" % sim.build_cost("crates")
+	_buttons["crates"].button_pressed = build_tool == "crates"
+	_buttons["keeper"].button_pressed = build_tool == "keeper"
+	_buttons["start"].visible = day
+	_buttons["start"].text = "Start night %d" % state.wave
 	_buttons["new"].text = "New game" if state.phase == GameState.PHASE_OVER else "Restart"
 	_buttons["ai"].button_pressed = ai_view
 
 	var highlight := {}
 	if state.keeper_can_act():
 		highlight = sim.keeper_moves(state)
-	elif state.phase == GameState.PHASE_BUILD and state.sandbags_left > 0:
+	elif state.phase == GameState.PHASE_BUILD and build_tool == "crates":
 		for i: int in range(state.grid.cell_count()):
 			var cell := state.grid.cell_at_index(i)
-			if sim.can_place_sandbags(state, cell):
+			if sim.can_build(state, "crates", cell) or state.built.has(cell):
 				highlight[cell] = true
 	_board.highlight = highlight
 	_board.selected_id = selected_id
@@ -430,15 +478,20 @@ func _refresh_message() -> void:
 	var text := ""
 	match state.phase:
 		GameState.PHASE_BUILD:
-			text = ("Click lit ground near the beacon to place sandbags (%d left)." % state.sandbags_left
-				if state.sandbags_left > 0 else "Ready. Start the wave when you are (Enter).")
+			var tonight := "Tonight: %s. " % Waves.preview_text(state.wave)
+			if build_tool == "keeper":
+				text = tonight + "Click any open tile to move the keeper there."
+			elif state.scrap >= sim.build_cost("crates"):
+				text = tonight + "Click lit ground to build crates (%d scrap), click your crates to take them back. 2 moves the keeper, Enter starts the night." % sim.build_cost("crates")
+			else:
+				text = tonight + "Out of scrap. Click your crates to take them back, or press Enter to start the night."
 		GameState.PHASE_NIGHT:
 			if not state.keeper_can_act():
 				text = "Raiders are moving..."
 			else:
 				var selected := state.raider_by_id(selected_id)
 				if selected == null:
-					text = "Your turn: click a lit tile to move, or a raider to inspect and target it. Space waits, R reloads. WASD / right-drag pans, wheel zooms."
+					text = "Your turn, %d AP: click a lit tile to move, or a raider to inspect and target it. Moving, firing and reloading cost 1 AP. Space ends the turn." % state.keeper_ap
 				elif sim.keeper_can_shoot(state, selected):
 					text = "Click the selected raider again, or press F, to shoot."
 				else:

@@ -5,18 +5,23 @@ extends RefCounted
 ## Deterministic: same state + same commands = same result.
 ##
 ## Commands (Dictionaries):
-##   {"type": "place_sandbags", "cell": Vector2i}   build phase
-##   {"type": "start_night"}                         build phase
-##   {"type": "move", "cell": Vector2i}              keeper, start of a turn
-##   {"type": "shoot", "target": int}                keeper, raider id
-##   {"type": "reload"}                              keeper
-##   {"type": "wait"}                                keeper
-## A valid keeper command starts a turn of `time.ticks_per_turn` ticks.
+##   {"type": "build", "kind": "crates", "cell": Vector2i}   day: costs scrap
+##   {"type": "remove", "cell": Vector2i}            day: takes a build back, full refund
+##   {"type": "place_keeper", "cell": Vector2i}      day: reposition freely
+##   {"type": "start_night"}                         day
+##   {"type": "move", "cell": Vector2i}              night, 1 AP
+##   {"type": "shoot", "target": int}                night, 1 AP, raider id
+##   {"type": "reload"}                              night, 1 AP
+##   {"type": "wait"}                                night: ends the keeper's turn
+## The keeper has `keeper.action_points` AP a turn. Actions happen at once;
+## when the AP run out (or the keeper waits) the turn of `time.ticks_per_turn`
+## ticks plays out and the AP refill.
 ##
 ## Events are Dictionaries with a "type" and fields that depend on it:
 ##   keeper_move, keeper_shot, keeper_reload, keeper_wait, raider_move,
 ##   raider_shot, raider_reload, stance, panic, rally, decision, killed,
-##   sabotage, sandbags, night_started, night_cleared, game_over, rejected
+##   sabotage, built, removed, keeper_placed, scrap, night_started,
+##   night_cleared, game_over, rejected
 
 var config: GameConfig
 
@@ -53,8 +58,12 @@ func _apply_command(state: GameState, command: Dictionary, events: Array[Diction
 	match state.phase:
 		GameState.PHASE_BUILD:
 			match kind:
-				"place_sandbags":
-					_place_sandbags(state, command.get("cell", TileGrid.NO_CELL), events)
+				"build":
+					_build(state, str(command.get("kind", "crates")), command.get("cell", TileGrid.NO_CELL), events)
+				"remove":
+					_remove(state, command.get("cell", TileGrid.NO_CELL), events)
+				"place_keeper":
+					_place_keeper(state, command.get("cell", TileGrid.NO_CELL), events)
 				"start_night":
 					_start_night(state, events)
 				_:
@@ -62,6 +71,10 @@ func _apply_command(state: GameState, command: Dictionary, events: Array[Diction
 		GameState.PHASE_NIGHT:
 			if not state.keeper_can_act():
 				_reject(events, kind, "the turn is still running")
+				return
+			var cost := action_cost(kind)
+			if kind != "wait" and cost > state.keeper_ap:
+				_reject(events, kind, "not enough action points")
 				return
 			var ok := false
 			match kind:
@@ -73,10 +86,14 @@ func _apply_command(state: GameState, command: Dictionary, events: Array[Diction
 					ok = _keeper_reload(state, events)
 				"wait":
 					events.append({"type": "keeper_wait"})
+					state.keeper_ap = 0
 					ok = true
 				_:
 					_reject(events, kind, "unknown command")
-			if ok and state.phase == GameState.PHASE_NIGHT:
+			if not ok or state.phase != GameState.PHASE_NIGHT:
+				return
+			state.keeper_ap = maxi(0, state.keeper_ap - cost)
+			if state.keeper_ap == 0:
 				state.turn_ticks_left = ticks_per_turn()
 		_:
 			_reject(events, kind, "the game is over")
@@ -86,33 +103,95 @@ func _reject(events: Array[Dictionary], kind: String, why: String) -> void:
 	events.append({"type": "rejected", "command": kind, "reason": why})
 
 
-func can_place_sandbags(state: GameState, cell: Vector2i) -> bool:
-	return (state.phase == GameState.PHASE_BUILD and state.sandbags_left > 0
+## AP an action costs, from keeper.cost_<action>.
+func action_cost(kind: String) -> int:
+	match kind:
+		"move", "shoot", "reload":
+			return config.integer("keeper.cost_" + kind, 1)
+	return 0
+
+
+## Scrap a structure costs, from structures.<kind>.cost.
+func build_cost(kind: String) -> int:
+	return config.integer("structures.%s.cost" % kind, 5)
+
+
+## Structures that can be built so far, and the terrain each one becomes.
+const BUILDABLE := {"crates": TileGrid.Terrain.SANDBAGS}
+
+
+func can_build(state: GameState, kind: String, cell: Vector2i) -> bool:
+	return (state.phase == GameState.PHASE_BUILD and BUILDABLE.has(kind)
+		and state.scrap >= build_cost(kind)
 		and state.grid.get_terrain(cell) == TileGrid.Terrain.OPEN
 		and cell != state.keeper_cell
-		and TileGrid.distance(cell, state.beacon_cell) <= config.integer("build.sandbag_radius", 3))
+		and TileGrid.distance(cell, state.beacon_cell) <= config.integer("build.radius", 6))
 
 
-func _place_sandbags(state: GameState, cell: Vector2i, events: Array[Dictionary]) -> void:
-	if not can_place_sandbags(state, cell):
-		_reject(events, "place_sandbags", "can't build there")
+func _build(state: GameState, kind: String, cell: Vector2i, events: Array[Dictionary]) -> void:
+	if not can_build(state, kind, cell):
+		_reject(events, "build", "can't build there")
 		return
-	state.grid.set_terrain(cell, TileGrid.Terrain.SANDBAGS)
-	state.sandbags_left -= 1
-	events.append({"type": "sandbags", "cell": cell})
+	state.grid.set_terrain(cell, BUILDABLE[kind])
+	state.built[cell] = kind
+	state.scrap -= build_cost(kind)
+	events.append({"type": "built", "kind": kind, "cell": cell, "scrap": state.scrap})
+
+
+func _remove(state: GameState, cell: Vector2i, events: Array[Dictionary]) -> void:
+	if not state.built.has(cell):
+		_reject(events, "remove", "nothing of yours there")
+		return
+	var kind: String = state.built[cell]
+	state.built.erase(cell)
+	state.grid.set_terrain(cell, TileGrid.Terrain.OPEN)
+	state.scrap += build_cost(kind)
+	events.append({"type": "removed", "kind": kind, "cell": cell, "scrap": state.scrap})
+
+
+func can_place_keeper(state: GameState, cell: Vector2i) -> bool:
+	return (state.phase == GameState.PHASE_BUILD and state.grid.in_bounds(cell)
+		and state.grid.is_passable(cell) and cell != state.keeper_cell)
+
+
+func _place_keeper(state: GameState, cell: Vector2i, events: Array[Dictionary]) -> void:
+	if not can_place_keeper(state, cell):
+		_reject(events, "place_keeper", "can't stand there")
+		return
+	var from := state.keeper_cell
+	state.keeper_cell = cell
+	events.append({"type": "keeper_placed", "from": from, "to": cell})
+
+
+## Scrap a raider pays: its kill value, or its rout value.
+func scrap_for(raider_type: String, routed: bool = false) -> int:
+	var stats := config.raider(raider_type)
+	return int(stats.get("rout_scrap" if routed else "kill_scrap", 0))
+
+
+func _award_scrap(state: GameState, amount: int, why: String, events: Array[Dictionary]) -> void:
+	if amount <= 0:
+		return
+	state.scrap += amount
+	state.night_scrap += amount
+	events.append({"type": "scrap", "amount": amount, "reason": why, "scrap": state.scrap})
 
 
 func _start_night(state: GameState, events: Array[Dictionary]) -> void:
 	state.phase = GameState.PHASE_NIGHT
 	state.turn_ticks_left = 0
+	state.keeper_ap = state.keeper_max_ap
+	state.night_scrap = 0
 	var spawned := Waves.spawn(state, config)
 	events.append({"type": "night_started", "wave": state.wave, "count": spawned.size()})
+	# No build timer in turn-based mode, so calling the night pays the flat bonus.
+	_award_scrap(state, config.integer("economy.call_early_flat", 5), "Called the night", events)
 
 
 ## Cells the keeper can move to this turn.
 func keeper_moves(state: GameState) -> Dictionary:
 	var blocked := state.occupied_cells(-1, false)
-	var reach := state.grid.reachable(state.keeper_cell, config.integer("keeper.move_hexes_per_ap", 2), blocked)
+	var reach := state.grid.reachable(state.keeper_cell, config.integer("keeper.move_tiles_per_ap", 2), blocked)
 	reach.erase(state.keeper_cell)
 	return reach
 
@@ -159,6 +238,7 @@ func _damage_raider(state: GameState, target: RaiderState, events: Array[Diction
 	if target.hp <= 0:
 		state.raiders.erase(target)
 		events.append({"type": "killed", "id": target.id, "raider_type": target.type, "cell": target.cell})
+		_award_scrap(state, scrap_for(target.type), "Killed a " + target.type, events)
 		var radius := config.integer("event_deltas.ally_killed_radius", 5)
 		for other: RaiderState in state.raiders:
 			if TileGrid.distance(other.cell, target.cell) <= radius:
@@ -186,11 +266,14 @@ func _keeper_reload(state: GameState, events: Array[Dictionary]) -> bool:
 
 
 func _end_night(state: GameState, events: Array[Dictionary]) -> void:
-	state.phase = GameState.PHASE_BUILD
 	state.turn_ticks_left = 0
-	events.append({"type": "night_cleared", "wave": state.wave})
+	events.append({"type": "night_cleared", "wave": state.wave, "scrap": state.night_scrap})
+	if state.wave >= GameState.nights_to_win(config):
+		state.won = true
+		_game_over(state, "The ship landed. You held all %d nights." % state.wave, events)
+		return
+	state.phase = GameState.PHASE_BUILD
 	state.wave += 1
-	state.sandbags_left = config.integer("build.free_sandbags_per_wave", 2)
 	state.keeper_hp = mini(state.keeper_max_hp, state.keeper_hp + config.integer("keeper.heal_between_nights", 3))
 	state.keeper_ammo = state.keeper_max_ammo
 
@@ -222,6 +305,7 @@ func _simulate_tick(state: GameState, events: Array[Dictionary]) -> void:
 	state.turn_ticks_left -= 1
 	if state.turn_ticks_left == 0:
 		_end_of_turn(state, events)
+		state.keeper_ap = state.keeper_max_ap
 
 
 ## Per-turn values are applied as per-tick fractions.

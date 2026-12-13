@@ -199,6 +199,9 @@ var scrap := float(START_SCRAP)
 var beacon_hp := BEACON_HP
 var kills := 0
 var routs := 0
+var survivors := 0      # raiders who got away tonight (routed or scouts home)
+# Survivors needed to pass on everything they saw; fewer pass on a share.
+const INTEL_FULL := 150.0
 var to_spawn := 0
 var spawn_points: Array[Vector2i] = []
 var tool := "wall"            # wall, turret, sell
@@ -293,6 +296,7 @@ func _new_game() -> void:
 	beacon_hp = BEACON_HP
 	kills = 0
 	routs = 0
+	survivors = 0
 	_build_flow()
 	_pick_spawn_points()
 	camera.position = (Vector2(b) + Vector2(0.5, 0.5)) * TILE
@@ -560,6 +564,10 @@ func _end_night() -> void:
 		keeper["pos"] = Vector2(map.beacon + Vector2i(0, 1))
 	keeper_down = 0.0
 	keeper_hp = KEEPER_HP
+	var share := clampf(survivors / INTEL_FULL, 0.0, 1.0)
+	planner.remember(share)
+	planner.clear_danger()
+	survivors = 0
 	if night >= NIGHTS:
 		phase = "won"
 		_say("The rescue ship landed. You held all %d nights! Press N for a new game." % NIGHTS)
@@ -569,7 +577,7 @@ func _end_night() -> void:
 		night += 1
 		phase = "day"
 		_pick_spawn_points()
-		_say("Night cleared, +%d scrap at dawn. Day %d: build, then Enter." % [pay, night])
+		_say("Night cleared, +%d scrap at dawn. %d%% of what the horde saw got back to it (red on the map). Day %d: build, then Enter." % [pay, roundi(share * 100.0), night])
 	_refresh_ui()
 
 
@@ -791,10 +799,12 @@ func _step(from: int, to: int, dt: float) -> void:
 			_remove_raider(i)
 			continue
 		if scout[i] == 2 and grid.is_edge(Vector2i(ncx, ncy)):
+			survivors += 10   # a scout's report is worth a lot
 			_remove_raider(i)
 			continue
 		if fleeing[i] and (grid.is_edge(Vector2i(ncx, ncy)) or flee_t[i] > SCATTER_SECONDS):
 			routs += 1
+			survivors += 1
 			_remove_raider(i)
 			continue
 		_relocate(i, np)
@@ -1317,13 +1327,16 @@ func _draw_fx() -> void:
 	var blink := 0.5 + 0.5 * sin(map.time * 3.0)
 	_fx.draw_circle(bp, 3.0, Color("#ffd23a", 0.6 + 0.4 * blink))
 	_fx.draw_circle(bp, 14.0, Color("#ffd23a", 0.10 * blink))
-	if phase == "night" and planner != null:
+	if planner != null:
 		# Where the horde has learned it's dangerous: careful raiders avoid it.
+		# By day this is what survivors told it about your defences.
 		var danger: PackedFloat32Array = planner.danger
+		var known: PackedFloat32Array = planner.known
 		for i: int in range(danger.size()):
-			if danger[i] > 0.4:
+			var dv := known[i] + (danger[i] if phase == "night" else 0.0)
+			if dv > 0.4:
 				var dc := grid.cell_at_index(i)
-				_fx.draw_rect(Rect2(Vector2(dc) * TILE, Vector2(TILE, TILE)), Color(0.85, 0.15, 0.1, minf(0.22, danger[i] * 0.04)))
+				_fx.draw_rect(Rect2(Vector2(dc) * TILE, Vector2(TILE, TILE)), Color(0.85, 0.15, 0.1, minf(0.22, dv * 0.04)))
 	for f: Dictionary in _splats:
 		var p: Vector2 = f["p"] * TILE + Vector2(8, 10)
 		var al := clampf(float(f["t"]) / 2.0, 0.0, 0.75)
@@ -1543,7 +1556,7 @@ func _build_ui() -> void:
 
 
 const HELP_TEXT := """[b]HOLD THE BEACON FOR 8 NIGHTS[/b]
-A rescue ship is coming, guided by your beacon. It lands after the eighth night. The horde sends [color=#e8e08a]scouts[/color] (pale yellow) ahead to find your defences, and works out roughly where your guns must be from where its raiders die. Its main thrust comes from the spawn marked MAIN, in surges. On nights 4 and 8 a [color=#d47a6a]warlord[/color] comes: he never panics and rallies raiders round him (red circle). Kill him and the horde breaks. Each night a horde walks in from the map edges and heads for the beacon (centre). Every raider that touches it takes 1 HP. At 0 you lose.
+A rescue ship is coming, guided by your beacon. It lands after the eighth night. The horde sends [color=#e8e08a]scouts[/color] (pale yellow) ahead to find your defences, and works out roughly where your guns must be from where its raiders die. Its main thrust comes from the spawn marked MAIN, in surges. Raiders who get away (routed, or scouts back home) tell the horde what they saw: the more survivors, the more it knows next night (red on the map by day). Old knowledge fades, so moving your guns fools it. On nights 4 and 8 a [color=#d47a6a]warlord[/color] comes: he never panics and rallies raiders round him (red circle). Kill him and the horde breaks. Each night a horde walks in from the map edges and heads for the beacon (centre). Every raider that touches it takes 1 HP. At 0 you lose.
 
 [b]DAY[/b]  (time is stopped, take your time)
 [color=#ff9a80]Red markers[/color] = where tonight's horde comes from. [color=#ff9a80]Red line[/color] = the route it will walk.

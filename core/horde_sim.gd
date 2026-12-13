@@ -116,6 +116,25 @@ const UPGRADES := {
 # defences. How much it adapts grows with what last night's survivors told it.
 const ADAPT_BASE := 0.4
 const TYPE_NAMES := ["grunts", "brutes", "snipers", "officers", "sappers"]
+# Power: the beacon gives BEACON_POWER, each generator its "power". Lights and
+# MG nests draw POWER_USE each; when demand is over supply, the ones nearest
+# the beacon stay on and the rest go dark (no light, no fire).
+const BEACON_POWER := 4
+const POWER_USE := {"light": 2, "mg": 2}
+# Scavenging: scrap caches appear around the map each dawn, worth more the
+# further out they are. The keeper picks one up by walking onto it, but the
+# noise draws NOISE_PER_CACHE more of the wave that night per cache.
+const CACHES_PER_DAY := 4
+const CACHE_SCRAP_MIN := 30
+const CACHE_SCRAP_PER_TILE := 2.0
+const NOISE_PER_CACHE := 0.08
+# Survivors stranded on the map; the keeper rescues them by walking up to them.
+const SURVIVORS_PER_DAY := 1
+# Crew: a gunner mans a gun (fire rate x GUNNER_RATE; dies if the gun falls).
+# Crew who aren't manning a gun repair at night: REPAIR_RATE HP/s each, to the
+# most damaged building.
+const GUNNER_RATE := 1.6
+const REPAIR_RATE := 2.0
 const KNOCKBACK := 0.35         # tiles a non-lethal hit shoves a raider                  # one field re-planned every this many frames
 const BEACON_HP := 100
 const START_SCRAP := 200
@@ -133,6 +152,8 @@ const BUILD := {
 	# Mine: hidden in the ground (raiders don't see it, so it doesn't block),
 	# goes off once when a raider steps on it.
 	"mine": {"cost": 15, "radius": 1.3},
+	# Generator: power for floodlights and MG nests.
+	"generator": {"cost": 60, "hp": 50.0, "power": 6},
 	"catapult": {"cost": 60, "hp": 50.0, "range": 14.0, "min_range": 3.0, "rate": 0.35, "radius": 1.6, "flight": 1.1},
 }
 const SCARE_COOLDOWN := 8.0
@@ -234,6 +255,12 @@ var upgrades := {"range": 0, "rate": 0, "walls": 0, "catapult": 0}
 var wave_weights: Array[float] = []
 var wave_reason := ""
 var _intel_share := 0.0
+var caches: Array[Dictionary] = []      # {cell, scrap}
+var stranded: Array[Vector2i] = []       # survivors waiting for rescue
+var crew := 0                            # rescued survivors
+var manned := {}                         # gun cell -> true
+var noise := 0                           # caches taken today
+var powered := {}                        # cell -> bool, for lights and MGs
 ## Lines for the player, oldest first. The game shows and clears them.
 var messages: Array[String] = []
 ## Bodies to draw: [position, push direction, type, blast]. The game clears them.
@@ -279,9 +306,116 @@ func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int) -> void:
 	for k: String in upgrades:
 		upgrades[k] = 0
 	_intel_share = 0.0
+	caches.clear()
+	stranded.clear()
+	crew = 0
+	manned.clear()
+	noise = 0
 	_build_flow()
 	_pick_spawn_points()
 	plan_wave()
+	_scatter_finds()
+
+
+## Dawn: new caches and stranded survivors on open ground away from the beacon.
+func _scatter_finds() -> void:
+	caches.clear()
+	stranded.clear()
+	noise = 0
+	var tries := 0
+	while (caches.size() < CACHES_PER_DAY or stranded.size() < SURVIVORS_PER_DAY) and tries < 2000:
+		tries += 1
+		var c := Vector2i(_rng.randi_range(2, MAP_W - 3), _rng.randi_range(2, MAP_H - 3))
+		var d := TileGrid.distance(c, beacon)
+		if d < 16 or grid.get_terrain(c) != TileGrid.Terrain.OPEN or dist[grid.index_of(c)] < 0:
+			continue
+		if caches.size() < CACHES_PER_DAY:
+			caches.append({"cell": c, "scrap": CACHE_SCRAP_MIN + roundi(d * CACHE_SCRAP_PER_TILE)})
+		else:
+			stranded.append(c)
+
+
+## The keeper walking onto a cache or up to a survivor (day or night).
+func _check_pickups() -> void:
+	var kp: Vector2 = keeper["pos"]
+	for cache: Dictionary in caches.duplicate():
+		if kp.distance_to(Vector2(cache["cell"])) < 1.0:
+			caches.erase(cache)
+			scrap += int(cache["scrap"])
+			noise += 1
+			events.append(["crash", kp])
+			messages.append("+%d scrap. The noise will draw about %d more raiders tonight." % [int(cache["scrap"]), roundi(WAVE_SIZE[night - 1] * NOISE_PER_CACHE)])
+	for c: Vector2i in stranded.duplicate():
+		if kp.distance_to(Vector2(c)) < 1.5:
+			stranded.erase(c)
+			crew += 1
+			messages.append("A survivor joins you (crew %d). Use the Crew tool to man a gun; the rest repair at night." % crew)
+
+
+func power_supply() -> int:
+	var p := BEACON_POWER
+	for c: Vector2i in structures:
+		if structures[c]["kind"] == "generator":
+			p += int(BUILD["generator"]["power"])
+	return p
+
+
+func power_use() -> int:
+	var u := 0
+	for c: Vector2i in structures:
+		u += int(POWER_USE.get(structures[c]["kind"], 0))
+	return u
+
+
+## Who gets power: lights and MGs nearest the beacon first.
+func _recompute_power() -> void:
+	powered.clear()
+	var users: Array[Vector2i] = []
+	for c: Vector2i in structures:
+		if POWER_USE.has(structures[c]["kind"]):
+			users.append(c)
+	users.sort_custom(func(a: Vector2i, b: Vector2i) -> bool: return TileGrid.distance(a, beacon) < TileGrid.distance(b, beacon))
+	var left := power_supply()
+	for c: Vector2i in users:
+		var need := int(POWER_USE[structures[c]["kind"]])
+		powered[c] = left >= need
+		if left >= need:
+			left -= need
+
+
+func is_powered(c: Vector2i) -> bool:
+	return bool(powered.get(c, true))
+
+
+## Crew tool by day: man or unman a gun.
+func toggle_crew(c: Vector2i) -> bool:
+	if not structures.has(c) or not (structures[c]["kind"] in ["turret", "mg"]):
+		return false
+	if manned.has(c):
+		manned.erase(c)
+	elif manned.size() < crew:
+		manned[c] = true
+	else:
+		return false
+	return true
+
+
+## Crew not manning a gun patch the most damaged building, a little at a time.
+func _crew_repair(delta: float) -> void:
+	var free := crew - manned.size()
+	if free <= 0:
+		return
+	var worst := Vector2i(-1, -1)
+	var worst_share := 0.98
+	for c: Vector2i in structures:
+		var st: Dictionary = structures[c]
+		var share := float(st["hp"]) / float(st["max_hp"])
+		if share < worst_share:
+			worst_share = share
+			worst = c
+	if worst.x >= 0:
+		var st: Dictionary = structures[worst]
+		st["hp"] = minf(float(st["max_hp"]), float(st["hp"]) + REPAIR_RATE * free * delta)
 
 
 ## Buys the next level of an upgrade by day. Returns false if it can't.
@@ -524,6 +658,7 @@ func _place(what: String, c: Vector2i, free: bool = false) -> void:
 		catapults.append({"pos": Vector2(c), "cell": c, "cooldown": 1.0, "arm": 0.0})
 	if not free:
 		scrap -= int(spec["cost"])
+	_recompute_power()
 	_repath_dirty = true
 	structures_changed = true
 
@@ -574,6 +709,11 @@ func _remove_structure_only(c: Vector2i) -> void:
 		if t["cell"] == c:
 			catapults.erase(t)
 	lights.erase(c)
+	if manned.has(c):
+		manned.erase(c)
+		crew -= 1
+		messages.append("The gunner at that gun was killed (crew %d)." % crew)
+	_recompute_power()
 	_repath_dirty = true
 	structures_changed = true
 
@@ -618,7 +758,7 @@ func _start_night() -> void:
 	_seen.clear()
 	warlord_at = Vector2(-999, -999)
 	planner.clear_danger()
-	to_spawn = WAVE_SIZE[night - 1]
+	to_spawn = roundi(WAVE_SIZE[night - 1] * (1.0 + NOISE_PER_CACHE * noise))
 	_spawn_acc = 0.0
 	scare_cooldown = 0.0
 	for k: String in cooldowns:
@@ -647,6 +787,7 @@ func _end_night() -> void:
 		phase = "day"
 		_pick_spawn_points()
 		plan_wave()
+		_scatter_finds()
 		messages.append("Night cleared, +%d scrap at dawn. %d%% of what the horde saw got back to it (red on the map). Day %d: build, then Enter." % [pay, roundi(share * 100.0), night])
 
 
@@ -992,6 +1133,8 @@ func _update_lights(delta: float) -> void:
 	var r: float = spec["radius"]
 	var steps := ceili(r / BUCKET)
 	for c: Vector2i in lights:
+		if not is_powered(c):
+			continue
 		var at := Vector2(c)
 		for iy: int in range(-steps, steps + 1):
 			for ix: int in range(-steps, steps + 1):
@@ -1242,6 +1385,7 @@ func _move_keeper(delta: float) -> void:
 		_keeper_path.pop_front()
 	else:
 		keeper["pos"] = p + (target - p).normalized() * step
+	_check_pickups()
 
 
 func _night_frame(delta: float) -> void:
@@ -1270,7 +1414,9 @@ func _night_frame(delta: float) -> void:
 			_plan_field(_replan_next)
 			_replan_next = (_replan_next + 1) % flows.size()
 	for s: Dictionary in turrets:
-		_shoot(s, delta, Color("#ffe27a"))
+		if is_powered(s["cell"]):
+			_shoot(s, delta * (GUNNER_RATE if manned.has(s["cell"]) else 1.0), Color("#ffe27a"))
+	_crew_repair(delta)
 	_update_keeper(delta)
 	if keeper_down <= 0.0:
 		_shoot(keeper, delta, Color("#9fd0ff"))

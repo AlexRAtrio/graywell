@@ -145,3 +145,52 @@ func test_the_horde_brings_sappers_against_walls_and_snipers_against_guns() -> v
 	for w: float in guns.wave_weights:
 		total += w
 	assert_float(total).is_equal_approx(1.0, 0.0001)
+
+
+func test_lights_and_mgs_go_dark_without_enough_power() -> void:
+	var sim := _sim()
+	sim.scrap = 1000.0
+	sim._place("light", Vector2i(44, 28))
+	sim._place("light", Vector2i(52, 28))
+	sim._place("mg", Vector2i(60, 40))
+	assert_int(sim.power_use()).is_equal(6)
+	assert_bool(sim.is_powered(Vector2i(60, 40))).is_false()   # furthest from the beacon
+	sim._place("generator", Vector2i(44, 36))
+	assert_bool(sim.is_powered(Vector2i(60, 40))).is_true()
+
+
+func test_the_keeper_picks_up_caches_and_rescues_survivors() -> void:
+	var sim := _sim()
+	assert_int(sim.caches.size()).is_equal(HordeSim.CACHES_PER_DAY)
+	assert_int(sim.stranded.size()).is_equal(HordeSim.SURVIVORS_PER_DAY)
+	var cache: Dictionary = sim.caches[0]
+	var before := sim.scrap
+	sim.keeper["pos"] = Vector2(cache["cell"])
+	sim._check_pickups()
+	assert_float(sim.scrap).is_equal(before + int(cache["scrap"]))
+	assert_int(sim.noise).is_equal(1)
+	sim.keeper["pos"] = Vector2(sim.stranded[0])
+	sim._check_pickups()
+	assert_int(sim.crew).is_equal(1)
+	sim._start_night()
+	assert_int(sim.to_spawn).is_equal(roundi(HordeSim.WAVE_SIZE[0] * (1.0 + HordeSim.NOISE_PER_CACHE)))
+
+
+func test_a_gunner_mans_a_gun_and_dies_with_it() -> void:
+	var sim := _sim()
+	sim.crew = 1
+	var gun: Vector2i = sim.turrets[0]["cell"]
+	assert_bool(sim.toggle_crew(gun)).is_true()
+	assert_bool(sim.toggle_crew(sim.turrets[1]["cell"])).is_false()   # only one crew
+	sim._damage_structure(gun, 1e6)
+	assert_int(sim.crew).is_equal(0)
+	assert_bool(sim.manned.is_empty()).is_true()
+
+
+func test_free_crew_repair_at_night() -> void:
+	var sim := _sim()
+	sim.crew = 2
+	var gun: Vector2i = sim.turrets[0]["cell"]
+	sim.structures[gun]["hp"] = 10.0
+	sim._crew_repair(1.0)
+	assert_float(float(sim.structures[gun]["hp"])).is_equal(10.0 + HordeSim.REPAIR_RATE * 2.0)

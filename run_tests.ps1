@@ -40,10 +40,14 @@ $log | Set-Content -Encoding utf8 reports/last_run.log
 if ($Full) {
     $log
 } else {
-    # Failing tests and their messages, then the totals.
-    $failing = $log | Where-Object { $_ -notmatch '^\s*(Statistics|Overall Summary):' } |
-        Where-Object { $_ -cmatch ' (FAILED|ERROR)\b' -or $_ -match '^\s*(line \d+|Expecting|but was|SCRIPT ERROR|Parse Error)' }
-    if ($failing) { $failing; "" }
+    # Each failing test with its report (up to the next blank line), then the totals.
+    $inFailure = $false
+    foreach ($line in $log) {
+        if ($line -match '^\s*(Statistics|Overall Summary):') { $inFailure = $false; continue }
+        if ($line -cmatch ' (FAILED|ERROR)\b' -or $line -match '^\s*(SCRIPT ERROR|Parse Error)') { $inFailure = $true }
+        elseif ($line.Trim() -eq '') { if ($inFailure) { "" }; $inFailure = $false }
+        if ($inFailure -and $line -notmatch '^\s*Report:$') { $line }
+    }
     $log | Where-Object { $_ -match '^Overall Summary:' } | ForEach-Object { $_.Trim() }
 }
 

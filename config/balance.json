@@ -6,11 +6,17 @@
     "commit_ticks": 5,
     "move_hex_ticks": 4,
     "aim_fire_ticks": 3,
-    "reload_ticks": 10
+    "reload_ticks": 10,
+    "fire_cooldown_ticks": 10
   },
   "map": {
     "width": 13,
-    "height": 11
+    "height": 11,
+    "rocks": 13,
+    "ruins": 9,
+    "sandbags": 7,
+    "beacon_clear_radius": 2,
+    "spawn_min_distance": 6
   },
   "stance": {
     "min": -100,
@@ -61,10 +67,15 @@
     "shoot_base": 20,
     "shoot_per_hit_chance": 100,
     "reload_empty": 50,
-    "reload_not_empty": 1,
-    "jitter": 0.5
+    "jitter": 0.1,
+    "reload_not_empty_penalty": 0.5,
+    "on_beacon_bonus": 5,
+    "panic_shoot": -50,
+    "hold_bonus": 0.2
   },
   "belief": {
+    "sight_range": 12,
+    "exposure_range": 10,
     "forget_turns": 6,
     "scout_share_radius": 6
   },
@@ -89,14 +100,49 @@
     "cost_repair": 2,
     "heal_between_nights": 3
   },
+  "beacon": {
+    "hp": 5
+  },
+  "build": {
+    "free_sandbags_per_wave": 2,
+    "sandbag_radius": 3
+  },
   "structures": {
-    "crates": { "cost": 5, "hp": 3 },
-    "wall": { "cost": 8, "hp": 6 },
-    "mg_nest": { "cost": 30, "hp": 4, "cone_degrees": 60, "range": 6, "hit_chance": 0.30, "cone_delta": -2 },
-    "floodlight": { "cost": 15, "hp": 2, "range": 5 },
-    "decoy": { "cost": 12, "hp": 1, "duration_turns": 3 },
-    "mine": { "cost": 10, "damage": 2 },
-    "barbed_wire": { "cost": 6, "enter_cost": 1, "turn_delta": -2 }
+    "crates": {
+      "cost": 5,
+      "hp": 3
+    },
+    "wall": {
+      "cost": 8,
+      "hp": 6
+    },
+    "mg_nest": {
+      "cost": 30,
+      "hp": 4,
+      "cone_degrees": 60,
+      "range": 6,
+      "hit_chance": 0.3,
+      "cone_delta": -2
+    },
+    "floodlight": {
+      "cost": 15,
+      "hp": 2,
+      "range": 5
+    },
+    "decoy": {
+      "cost": 12,
+      "hp": 1,
+      "duration_turns": 3
+    },
+    "mine": {
+      "cost": 10,
+      "damage": 2
+    },
+    "barbed_wire": {
+      "cost": 6,
+      "enter_cost": 1,
+      "turn_delta": -2
+    }
   },
   "upgrades": {
     "mg_nest_cone_degrees": 90,

@@ -187,6 +187,10 @@ func _alloc() -> void:
 	shock.fill(0.0)
 	n = 0
 	_mm.instance_count = CAPACITY
+	# The raiders' bounds change every frame, and Godot keeps the bounds it saw
+	# first (all at the origin), culling the horde whenever that corner is off
+	# screen. Give it the whole map instead.
+	_mm.custom_aabb = AABB(Vector3(-TILE, -TILE, -1), Vector3((MAP_W + 2) * TILE, (MAP_H + 2) * TILE, 2))
 	_mm.visible_instance_count = 0
 
 

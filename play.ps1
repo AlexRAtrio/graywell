@@ -1,5 +1,7 @@
 # Opens the game. Uses $env:GODOT if set, otherwise the build in tools/godot/.
 # Run with: powershell -ExecutionPolicy Bypass -File .\play.ps1
+# Another scene: ... -File .\play.ps1 res://game/spike/horde_spike.tscn
+param([string]$Scene = "")
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
@@ -16,4 +18,6 @@ if (-not $godot -or -not (Test-Path $godot)) {
 # Make sure imports are up to date after a branch switch, then launch.
 $ErrorActionPreference = "Continue"
 & $godot --headless --path . --import 2>&1 | Out-Null
-Start-Process $godot -ArgumentList "--path", "."
+$launch = @("--path", ".")
+if ($Scene) { $launch += $Scene }
+Start-Process $godot -ArgumentList $launch

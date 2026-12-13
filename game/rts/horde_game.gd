@@ -70,6 +70,9 @@ const START_SCRAP := 60
 const BUILD := {
 	"wall": {"cost": 5, "hp": 40.0},
 	"turret": {"cost": 30, "hp": 60.0, "range": 6.0, "rate": 2.5},
+	# Lobs a boulder at the thickest crowd in range; everything near the impact
+	# dies and is thrown outward. Slow, can't hit close.
+	"catapult": {"cost": 60, "hp": 50.0, "range": 14.0, "min_range": 3.0, "rate": 0.35, "radius": 1.6, "flight": 1.1},
 }
 const SCARE_COOLDOWN := 8.0
 const SCATTER_SECONDS := 25.0  # a raider who keeps fleeing this long fades away
@@ -117,6 +120,9 @@ var _cmmi := MultiMeshInstance2D.new()
 var dist := PackedInt32Array()
 var structures := {}
 var turrets: Array[Dictionary] = []
+var catapults: Array[Dictionary] = []
+var _boulders: Array[Dictionary] = []   # {from, to, t, dur}
+var _blasts: Array[Dictionary] = []     # {p, t}: dust rings
 var keeper := {}
 
 # Game state.
@@ -186,6 +192,9 @@ func _new_game() -> void:
 	structures = {}
 	map.structures = structures
 	turrets.clear()
+	catapults.clear()
+	_boulders.clear()
+	_blasts.clear()
 	_nbr = PackedInt32Array()
 	danger = PackedFloat32Array()
 	if c_t.size() == CORPSE_MAX:
@@ -515,6 +524,8 @@ func _place(what: String, c: Vector2i, free: bool = false) -> void:
 	if what == "turret":
 		turrets.append({"pos": Vector2(c), "cell": c, "range": spec["range"], "rate": spec["rate"],
 			"cooldown": 0.0, "target": -1, "best": 1e9})
+	if what == "catapult":
+		catapults.append({"pos": Vector2(c), "cell": c, "cooldown": 1.0, "arm": 0.0})
 	if not free:
 		scrap -= int(spec["cost"])
 	_repath_dirty = true
@@ -536,6 +547,9 @@ func _remove_structure(c: Vector2i) -> void:
 	for t: Dictionary in turrets.duplicate():
 		if t["cell"] == c:
 			turrets.erase(t)
+	for t: Dictionary in catapults.duplicate():
+		if t["cell"] == c:
+			catapults.erase(t)
 	_repath_dirty = true
 	map.queue_redraw()
 
@@ -765,14 +779,14 @@ func _open(p: Vector2) -> bool:
 	return grid.in_bounds(c) and grid.is_passable(c)
 
 
-func _add_corpse(at: Vector2, push_dir: Vector2, t: int) -> void:
+func _add_corpse(at: Vector2, push_dir: Vector2, t: int, blast: float = 1.0) -> void:
 	var k := _c_next
 	_c_next = (_c_next + 1) % CORPSE_MAX
-	var power := _rng.randf_range(2.0, 5.0) / (2.0 if t == 1 else 1.0)   # brutes fly less
+	var power := _rng.randf_range(2.0, 5.0) * blast / (2.0 if t == 1 else 1.0)   # brutes fly less
 	c_pos[k] = at
 	c_vel[k] = (push_dir + Vector2(_rng.randf_range(-0.4, 0.4), _rng.randf_range(-0.4, 0.4))) * power
 	c_z[k] = 0.0
-	c_vz[k] = _rng.randf_range(3.0, 7.0)
+	c_vz[k] = _rng.randf_range(3.0, 7.0) * sqrt(blast)
 	c_rot[k] = 0.0
 	c_spin[k] = _rng.randf_range(8.0, 16.0) * (1.0 if _rng.randf() < 0.5 else -1.0)
 	c_t[k] = 0.0
@@ -876,11 +890,11 @@ func _shoot(s: Dictionary, delta: float, color: Color) -> void:
 			_relocate(i, np)
 
 
-func _kill(i: int, push_dir: Vector2 = Vector2.ZERO) -> void:
+func _kill(i: int, push_dir: Vector2 = Vector2.ZERO, blast: float = 1.0) -> void:
 	kills += 1
 	scrap += TYPE_SCRAP[kind[i]]
 	var b := bucket_of[i]
-	_add_corpse(pos[i], push_dir, kind[i])
+	_add_corpse(pos[i], push_dir, kind[i], blast)
 	_add_danger(pos[i], DANGER_PER_DEATH, 2)
 	for dy: int in [-1, 0, 1]:
 		for dx: int in [-1, 0, 1]:
@@ -890,11 +904,69 @@ func _kill(i: int, push_dir: Vector2 = Vector2.ZERO) -> void:
 	_remove_raider(i)
 
 
+## Catapults: when loaded, aim at the raider in range standing in the densest
+## crowd (from a sample), and lob a boulder that lands after `flight` seconds.
+func _update_catapults(delta: float) -> void:
+	var spec: Dictionary = BUILD["catapult"]
+	for cat: Dictionary in catapults:
+		cat["arm"] = maxf(0.0, float(cat["arm"]) - delta * 3.0)
+		cat["cooldown"] = float(cat["cooldown"]) - delta
+		if float(cat["cooldown"]) > 0.0 or n == 0:
+			continue
+		var cp: Vector2 = cat["pos"]
+		var best := -1
+		var best_d := 0
+		for _k: int in range(60):
+			var i := _rng.randi() % n
+			var dd := pos[i].distance_to(cp)
+			if fleeing[i] or dd > float(spec["range"]) or dd < float(spec["min_range"]):
+				continue
+			if dens[bucket_of[i]] > best_d:
+				best_d = dens[bucket_of[i]]
+				best = i
+		if best < 0:
+			cat["cooldown"] = 0.3
+			continue
+		cat["cooldown"] = 1.0 / float(spec["rate"])
+		cat["arm"] = 1.0
+		cat["aim"] = (pos[best] - cp).angle()
+		# Lead the target a little along its path.
+		var to := pos[best] + flows[_field_of(kind[best], caution[best])][grid.index_of(Vector2i(pos[best].round()))] * SPEED * float(spec["flight"]) * 0.7
+		_boulders.append({"from": cp, "to": to, "t": 0.0, "dur": float(spec["flight"])})
+	for bo: Dictionary in _boulders.duplicate():
+		bo["t"] = float(bo["t"]) + delta
+		if float(bo["t"]) >= float(bo["dur"]):
+			_boulders.erase(bo)
+			_impact(bo["to"])
+	for bl: Dictionary in _blasts.duplicate():
+		bl["t"] = float(bl["t"]) + delta
+		if float(bl["t"]) > 0.6:
+			_blasts.erase(bl)
+
+
+func _impact(at: Vector2) -> void:
+	var r: float = BUILD["catapult"]["radius"]
+	_blasts.append({"p": at, "t": 0.0})
+	_splats.append({"p": at, "t": CORPSE_STAY})
+	_scare(at, r * 2.5, true)
+	var victims: Array[int] = []
+	for i: int in range(n):
+		if pos[i].distance_squared_to(at) <= r * r:
+			victims.append(i)
+	# Kill from the highest index down: removing swaps the last raider in.
+	victims.reverse()
+	for i: int in victims:
+		var off := pos[i] - at
+		var closeness := 1.0 - off.length() / r
+		_kill(i, off.normalized() if off.length() > 0.05 else Vector2.from_angle(_rng.randf() * TAU), 1.5 + 2.5 * closeness)
+
+
 ## The keeper's shout: a burst of fear where you click (night, on a cooldown).
-func _scare(at: Vector2, radius: float) -> void:
-	if phase != "night" or scare_cooldown > 0.0:
+func _scare(at: Vector2, radius: float, free: bool = false) -> void:
+	if phase != "night" or (scare_cooldown > 0.0 and not free):
 		return
-	scare_cooldown = SCARE_COOLDOWN
+	if not free:
+		scare_cooldown = SCARE_COOLDOWN
 	var steps := ceili(radius / BUCKET)
 	for iy: int in range(-steps, steps + 1):
 		for ix: int in range(-steps, steps + 1):
@@ -903,7 +975,8 @@ func _scare(at: Vector2, radius: float) -> void:
 				var b := _bucket(at + off)
 				if b >= 0 and b < shock.size():
 					shock[b] += 3.0
-	_tracers.append({"a": keeper["pos"], "b": at, "t": 0.3, "color": Color("#ff7a2f")})
+	if not free:
+		_tracers.append({"a": keeper["pos"], "b": at, "t": 0.3, "color": Color("#ff7a2f")})
 
 
 func _move_keeper(delta: float) -> void:
@@ -965,6 +1038,7 @@ func _night_frame(delta: float) -> void:
 	for s: Dictionary in turrets:
 		_shoot(s, delta, Color("#ffe27a"))
 	_shoot(keeper, delta, Color("#9fd0ff"))
+	_update_catapults(delta)
 	_update_corpses(delta)
 	for f: Dictionary in _tracers:
 		f["t"] = float(f["t"]) - delta
@@ -1037,6 +1111,35 @@ func _draw_fx() -> void:
 		_fx.draw_line(p, tip - Vector2.from_angle(aim), Color("#4a4e54"), 2.0)
 		_fx.draw_circle(p, 4.5, INK)
 		_fx.draw_circle(p, 3.5, Color("#5b6067"))
+	for cat: Dictionary in catapults:
+		var p: Vector2 = cat["pos"] * TILE + Vector2(8, 8)
+		if phase == "day":
+			_fx.draw_arc(p, float(BUILD["catapult"]["range"]) * TILE, 0.0, TAU, 96, Color(0.35, 0.2, 0.1, 0.25), 1.0)
+		# A wooden frame with a throwing arm that snaps forward when it fires.
+		_fx.draw_rect(Rect2(p - Vector2(8, 8), Vector2(16, 16)), INK)
+		_fx.draw_rect(Rect2(p - Vector2(6, 6), Vector2(12, 12)), Color("#8a5f35"))
+		_fx.draw_rect(Rect2(p - Vector2(6, 1), Vector2(12, 2)), Color("#6b4626"))
+		var aim: float = cat.get("aim", -PI / 2.0)
+		var arm_len := 4.0 + 7.0 * float(cat["arm"])
+		var arm_dir := Vector2.from_angle(aim + PI * (1.0 - float(cat["arm"])) * 0.6)
+		_fx.draw_line(p, p + arm_dir * arm_len, INK, 4.0)
+		_fx.draw_line(p, p + arm_dir * (arm_len - 1.0), Color("#b0844f"), 2.0)
+		if float(cat["cooldown"]) < 0.8:
+			_fx.draw_circle(p - arm_dir * 3.0, 2.5, INK)
+			_fx.draw_circle(p - arm_dir * 3.0, 1.6, Color("#8f8a82"))
+	for bo: Dictionary in _boulders:
+		var f := float(bo["t"]) / float(bo["dur"])
+		var gp: Vector2 = Vector2(bo["from"]).lerp(bo["to"], f) * TILE + Vector2(8, 8)
+		var hgt := sin(f * PI) * 48.0
+		_fx.draw_circle(gp, 3.0, Color(0, 0, 0, 0.25))
+		_fx.draw_circle(gp - Vector2(0, hgt), 3.5, INK)
+		_fx.draw_circle(gp - Vector2(0, hgt), 2.6, Color("#9a958c"))
+	for bl: Dictionary in _blasts:
+		var p: Vector2 = Vector2(bl["p"]) * TILE + Vector2(8, 8)
+		var f := float(bl["t"]) / 0.6
+		var rr := float(BUILD["catapult"]["radius"]) * TILE * (0.4 + f)
+		_fx.draw_circle(p, rr, Color(0.75, 0.7, 0.62, 0.45 * (1.0 - f)))
+		_fx.draw_arc(p, rr, 0.0, TAU, 32, Color(0.95, 0.9, 0.8, 0.8 * (1.0 - f)), 2.0)
 	for c: Vector2i in structures:
 		var st: Dictionary = structures[c]
 		if float(st["hp"]) < float(st["max_hp"]):
@@ -1078,8 +1181,10 @@ func _draw_fx() -> void:
 			var r := Rect2(Vector2(_hover) * TILE, Vector2(TILE, TILE))
 			var ok := can_place(tool, _hover) if tool != "sell" else structures.has(_hover)
 			_fx.draw_rect(r, Color(1, 1, 1, 0.8) if ok else Color(1, 0.3, 0.2, 0.8), false, 1.0)
-			if tool == "turret" and ok:
-				_fx.draw_arc(r.get_center(), float(BUILD["turret"]["range"]) * TILE, 0.0, TAU, 64, Color(1, 1, 1, 0.3), 1.0)
+			if (tool == "turret" or tool == "catapult") and ok:
+				_fx.draw_arc(r.get_center(), float(BUILD[tool]["range"]) * TILE, 0.0, TAU, 96, Color(1, 1, 1, 0.3), 1.0)
+			if tool == "catapult" and ok:
+				_fx.draw_arc(r.get_center(), float(BUILD["catapult"]["min_range"]) * TILE, 0.0, TAU, 32, Color(1, 0.4, 0.3, 0.4), 1.0)
 
 
 # --- UI ----------------------------------------------------------------------------
@@ -1111,6 +1216,7 @@ func _build_ui() -> void:
 	for spec: Array in [
 		["wall", "Wall %d" % BUILD["wall"]["cost"], _set_tool.bind("wall")],
 		["turret", "Turret %d" % BUILD["turret"]["cost"], _set_tool.bind("turret")],
+		["catapult", "Catapult %d" % BUILD["catapult"]["cost"], _set_tool.bind("catapult")],
 		["sell", "Sell", _set_tool.bind("sell")],
 		["start", "Start night", _start_night],
 		["pause", "Pause", _toggle_pause],
@@ -1125,7 +1231,7 @@ func _build_ui() -> void:
 		b.pressed.connect(spec[2])
 		bar.add_child(b)
 		_buttons[spec[0]] = b
-	for t: String in ["wall", "turret", "sell"]:
+	for t: String in ["wall", "turret", "catapult", "sell"]:
 		_buttons[t].toggle_mode = true
 	_help = _make_help_card()
 	layer.add_child(_help)
@@ -1150,7 +1256,8 @@ Each night a horde walks in from the map edges and heads for the beacon (centre)
 [color=#ff9a80]Red markers[/color] = where tonight's horde comes from. [color=#ff9a80]Red line[/color] = the route it will walk.
 [b]1[/b] Wall (5 scrap): blocks the way. The horde walks round it, or breaks it if the detour is long.
 [b]2[/b] Turret (30): shoots on its own at anything in its circle.
-[b]3[/b] Sell: get scrap back (less if damaged).
+[b]3[/b] Catapult (60): lobs a boulder into the thickest crowd in its big circle and sends bodies flying. Slow, and can't hit close (inner red ring).
+[b]4[/b] Sell: get scrap back (less if damaged).
 Left-click places. Watch the red line bend as you build: lead the horde past your turrets.
 [b]Enter[/b] starts the night.
 
@@ -1221,9 +1328,9 @@ func _refresh_ui() -> void:
 	if cm != null and cm.show_grid != day:
 		cm.show_grid = day
 		cm.queue_redraw()
-	for t: String in ["wall", "turret", "sell", "start"]:
+	for t: String in ["wall", "turret", "catapult", "sell", "start"]:
 		_buttons[t].visible = day
-	for t: String in ["wall", "turret", "sell"]:
+	for t: String in ["wall", "turret", "catapult", "sell"]:
 		_buttons[t].button_pressed = tool == t
 	_buttons["start"].text = "Start night %d" % night
 	_buttons["pause"].visible = phase == "night"
@@ -1245,7 +1352,7 @@ func _refresh_hud() -> void:
 	var help := ""
 	match phase:
 		"day":
-			help = "Left-click: %s   Right-click: move keeper   1/2/3: tools   Enter: night   WASD/wheel: camera" % (
+			help = "Left-click: %s   Right-click: move keeper   1-4: tools   Enter: night   WASD/wheel: camera" % (
 				"sell" if tool == "sell" else "build %s" % tool)
 		"night":
 			help = "Left-click: shout (scares raiders)   Right-click: move keeper   Space: pause   F: fast"
@@ -1320,6 +1427,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_2:
 			_set_tool("turret")
 		KEY_3:
+			_set_tool("catapult")
+		KEY_4:
 			_set_tool("sell")
 		KEY_ENTER, KEY_KP_ENTER:
 			_start_night()

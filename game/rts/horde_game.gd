@@ -57,7 +57,13 @@ const CAUTION_FEAR := 0.08                 # fear multiplier per caution point
 const DANGER_PER_DEATH := 1.0
 const DANGER_PER_SHOT := 0.15              # cells a shooter fires into get warier
 const DANGER_DECAY := 0.92                 # per second
-const REPLAN_FRAMES := 12                  # one field re-planned every this many frames
+const REPLAN_FRAMES := 12
+# Ragdolls: the killing shot throws the body back and up; it spins, bounces,
+# slides to a stop lying down, stays a while and fades.
+const CORPSE_MAX := 2500
+const CORPSE_STAY := 12.0
+const GRAVITY := 30.0           # tiles / s^2, on the fake height axis
+const KNOCKBACK := 0.35         # tiles a non-lethal hit shoves a raider                  # one field re-planned every this many frames
 const BEACON_HP := 100
 const START_SCRAP := 60
 # Buildables: cost, HP; turrets also range (tiles) and shots per second.
@@ -95,6 +101,19 @@ var caution := PackedByteArray()        # per raider: caution score + 5 (0..10)
 var _replan_next := 0
 var _replan_wait := 0
 var _danger_decay_t := 0.0
+# Corpses, a ring buffer of CORPSE_MAX.
+var c_pos := PackedVector2Array()
+var c_vel := PackedVector2Array()
+var c_z := PackedFloat32Array()
+var c_vz := PackedFloat32Array()
+var c_rot := PackedFloat32Array()
+var c_spin := PackedFloat32Array()
+var c_t := PackedFloat32Array()      # seconds since death; < 0 = slot empty
+var c_kind := PackedByteArray()
+var c_flip := PackedByteArray()
+var _c_next := 0
+var _cmm := MultiMesh.new()
+var _cmmi := MultiMeshInstance2D.new()
 var dist := PackedInt32Array()
 var structures := {}
 var turrets: Array[Dictionary] = []
@@ -169,6 +188,9 @@ func _new_game() -> void:
 	turrets.clear()
 	_nbr = PackedInt32Array()
 	danger = PackedFloat32Array()
+	if c_t.size() == CORPSE_MAX:
+		c_t.fill(-1.0)
+	_splats.clear()
 	add_child(_fx)
 	_alloc()
 	var b := map.beacon
@@ -239,6 +261,25 @@ void vertex() {
 	_mmi.material = mat
 	_mmi.z_index = 1
 	add_child(_mmi)
+	# Corpses share the atlas and shader, drawn under the living.
+	_cmm.transform_format = MultiMesh.TRANSFORM_2D
+	_cmm.use_colors = true
+	_cmm.use_custom_data = true
+	_cmm.mesh = quad
+	_cmm.instance_count = CORPSE_MAX
+	_cmm.visible_instance_count = 0
+	_cmm.custom_aabb = AABB(Vector3(-TILE, -TILE, -1), Vector3((MAP_W + 2) * TILE, (MAP_H + 2) * TILE, 2))
+	_cmmi.multimesh = _cmm
+	_cmmi.texture = _mmi.texture
+	_cmmi.material = mat
+	_cmmi.z_index = 1
+	add_child(_cmmi)
+	move_child(_cmmi, _mmi.get_index())
+	for arr_name: String in ["c_pos", "c_vel", "c_z", "c_vz", "c_rot", "c_spin", "c_t", "c_kind", "c_flip"]:
+		var arr: Variant = get(arr_name)
+		arr.resize(CORPSE_MAX)
+		set(arr_name, arr)
+	c_t.fill(-1.0)
 
 
 # --- Flow fields -------------------------------------------------------------------
@@ -724,6 +765,90 @@ func _open(p: Vector2) -> bool:
 	return grid.in_bounds(c) and grid.is_passable(c)
 
 
+func _add_corpse(at: Vector2, push_dir: Vector2, t: int) -> void:
+	var k := _c_next
+	_c_next = (_c_next + 1) % CORPSE_MAX
+	var power := _rng.randf_range(2.0, 5.0) / (2.0 if t == 1 else 1.0)   # brutes fly less
+	c_pos[k] = at
+	c_vel[k] = (push_dir + Vector2(_rng.randf_range(-0.4, 0.4), _rng.randf_range(-0.4, 0.4))) * power
+	c_z[k] = 0.0
+	c_vz[k] = _rng.randf_range(3.0, 7.0)
+	c_rot[k] = 0.0
+	c_spin[k] = _rng.randf_range(8.0, 16.0) * (1.0 if _rng.randf() < 0.5 else -1.0)
+	c_t[k] = 0.0
+	c_kind[k] = t
+	c_flip[k] = 1 if push_dir.x < 0.0 else 0
+
+
+## Corpse physics: fly, bounce with losses, slide, settle lying on one side.
+func _update_corpses(delta: float) -> void:
+	for k: int in range(CORPSE_MAX):
+		var t := c_t[k]
+		if t < 0.0:
+			continue
+		t += delta
+		c_t[k] = t
+		if t > CORPSE_STAY:
+			c_t[k] = -1.0
+			continue
+		var moving := c_z[k] > 0.0 or c_vz[k] > 0.0 or c_vel[k].length_squared() > 0.01
+		if not moving:
+			continue
+		var np := c_pos[k] + c_vel[k] * delta
+		if _open(np):
+			c_pos[k] = np
+		else:
+			c_vel[k] = -c_vel[k] * 0.3
+		c_vz[k] -= GRAVITY * delta
+		c_z[k] += c_vz[k] * delta
+		c_rot[k] += c_spin[k] * delta
+		if c_z[k] <= 0.0:
+			c_z[k] = 0.0
+			if c_vz[k] < -2.0:
+				# Bounce: lose most of the energy, and leave blood where it hits.
+				c_vz[k] = -c_vz[k] * 0.35
+				c_vel[k] *= 0.6
+				c_spin[k] *= 0.5
+				if _splats.size() < 600:
+					_splats.append({"p": c_pos[k], "t": CORPSE_STAY})
+			else:
+				c_vz[k] = 0.0
+				c_vel[k] *= 0.8   # sliding friction
+				# Come to rest lying down (on its side or face).
+				var target := snappedf(c_rot[k] - PI / 2.0, PI) + PI / 2.0
+				c_rot[k] = lerpf(c_rot[k], target, 0.3)
+				c_spin[k] = 0.0
+
+
+func _upload_corpses() -> void:
+	var buf := _cmm.buffer
+	if buf.size() != CORPSE_MAX * 16:
+		buf.resize(CORPSE_MAX * 16)
+	var count := 0
+	var k := 0
+	for c: int in range(CORPSE_MAX):
+		var t := c_t[c]
+		if t < 0.0:
+			continue
+		var r := c_rot[c]
+		var cs := cos(r)
+		var sn := sin(r)
+		var p := c_pos[c]
+		var fade := clampf((CORPSE_STAY - t) / 2.0, 0.0, 1.0)
+		var dim := 1.0 if t < 0.5 else 0.75   # bodies on the ground go a bit grey
+		buf[k] = cs; buf[k + 1] = -sn; buf[k + 2] = 0.0; buf[k + 3] = p.x * TILE + 8.0
+		buf[k + 4] = sn; buf[k + 5] = cs; buf[k + 6] = 0.0; buf[k + 7] = p.y * TILE + 6.0 - c_z[c] * TILE
+		buf[k + 8] = dim; buf[k + 9] = dim; buf[k + 10] = dim; buf[k + 11] = fade
+		buf[k + 12] = 4.0 if t < 1.0 else 5.0   # flailing in the air
+		buf[k + 13] = float(c_kind[c])
+		buf[k + 14] = float(c_flip[c])
+		buf[k + 15] = 0.0
+		k += 16
+		count += 1
+	_cmm.buffer = buf
+	_cmm.visible_instance_count = count
+
+
 func _shoot(s: Dictionary, delta: float, color: Color) -> void:
 	s["cooldown"] = float(s["cooldown"]) - delta
 	if float(s["cooldown"]) > 0.0:
@@ -741,15 +866,21 @@ func _shoot(s: Dictionary, delta: float, color: Color) -> void:
 	s["target"] = -1
 	s["best"] = 1e9
 	hp[i] -= 1
+	var push_dir := (pos[i] - Vector2(s["pos"])).normalized()
 	if hp[i] == 0:
-		_kill(i)
+		_kill(i, push_dir)
+	else:
+		# A hit that doesn't kill still staggers them back.
+		var np := pos[i] + push_dir * KNOCKBACK
+		if _open(np):
+			_relocate(i, np)
 
 
-func _kill(i: int) -> void:
+func _kill(i: int, push_dir: Vector2 = Vector2.ZERO) -> void:
 	kills += 1
 	scrap += TYPE_SCRAP[kind[i]]
 	var b := bucket_of[i]
-	_splats.append({"p": pos[i], "t": 6.0})
+	_add_corpse(pos[i], push_dir, kind[i])
 	_add_danger(pos[i], DANGER_PER_DEATH, 2)
 	for dy: int in [-1, 0, 1]:
 		for dx: int in [-1, 0, 1]:
@@ -800,6 +931,7 @@ func _process(delta: float) -> void:
 			_night_frame(delta)
 	_move_keeper(delta)
 	_upload()
+	_upload_corpses()
 	_fx.queue_redraw()
 	_refresh_hud()
 
@@ -833,6 +965,7 @@ func _night_frame(delta: float) -> void:
 	for s: Dictionary in turrets:
 		_shoot(s, delta, Color("#ffe27a"))
 	_shoot(keeper, delta, Color("#9fd0ff"))
+	_update_corpses(delta)
 	for f: Dictionary in _tracers:
 		f["t"] = float(f["t"]) - delta
 	_tracers = _tracers.filter(func(f: Dictionary) -> bool: return float(f["t"]) > 0.0)

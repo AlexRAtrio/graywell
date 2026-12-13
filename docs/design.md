@@ -25,18 +25,18 @@ start the night                        fear ripples through the crowd; flanks ro
 - **Real time, always pausable.** Space pauses; you can give orders while paused. No twitch play.
 - **Scrap** from every kill and from loot a routing raider drops. Spent by day.
 - **Lose:** the beacon core reaches 0 HP. The keeper going down is not a loss: it respawns at the beacon after a delay, which costs you its firepower at the worst moment.
-- **Win:** survive N nights until the ship lands (first target: 8).
+- **Win:** survive 8 nights until the rescue ship lands.
 
 ## 2. The keeper
 
 A hero unit you control directly.
 
-- **Right-click to move** (pathing on the flow-field grid). It **auto-fires** at the nearest raider in range; you never aim.
-- HP, a rifle with a fire rate, range and a reload pause.
-- **Abilities** on cooldown, each aimed at the horde's nerve, not only its HP. First set:
-  - **Flare:** lights an area for 10 s. Raiders in light are visible to every defence and feel exposed (fear up).
-  - **Charge:** a short rush and a shout. Raiders in a cone panic if their courage is already low.
-  - **Repair:** channel to heal a structure.
+- **Right-click to move.** It **auto-fires** at the nearest raider in range; you never aim. It carries a lantern, which is one of the few lights at night.
+- **It can be hurt:** raiders within two tiles go for it instead of the beacon. At 0 HP it goes down and gets back up at the beacon 8 s later. That isn't a loss, but it costs you the keeper at the worst moment.
+- **Abilities** on cooldown (keys 1–3 at night, left-click to use):
+  - **Flare:** lights an area for 8 s and frightens everyone in it.
+  - **Charge:** a dash toward the cursor that bowls over every raider on the way.
+  - **Fix:** repairs every building near the keeper by half its HP.
 - The keeper is a strong unit, not an army: it plugs gaps and turns a wavering flank into a rout.
 
 ## 3. Building: you control the flow
@@ -52,25 +52,29 @@ Building is the main lever of the game. The horde always takes the shortest open
 
 ## 4. Defences (automatic)
 
-Every building works on its own: **it shoots at rate X at targets inside radius Y.** You choose what and where.
+Every building works on its own. You choose what and where. Built by day, with drag-to-build for lines.
 
-| Build | Does | Nerve effect |
+| Build | Cost | Does |
 |---|---|---|
-| **Wall** | Blocks movement. Raiders break it or walk around it (see 3). | None. It funnels the crowd into kill zones, which makes fear spread faster (density). |
-| **Gun turret** | Fires at the nearest raider in radius, at a fixed rate. | Each kill scares raiders around the victim. |
-| **Machine-gun nest** | Fast, inaccurate, sweeps the densest spot in its radius. | Suppression: raiders inside its radius gain fear every second. |
-| **Floodlight** | Lights a radius. No damage. | Lit raiders gain fear; defences get more range on lit targets. |
-| **Mortar** | Slow, big splash at long range, prefers clusters. | A hit causes a burst of fear around the impact. |
-| **Mine field** | Hidden, single use. | Big fear burst; crowds avoid the spot afterwards. |
+| **Wall** | 2 | Blocks movement. Raiders break it or walk around it (see 3). Funnels the crowd, and density makes fear spread faster. |
+| **Gun turret** | 40 | Fires at the nearest raider within 6 tiles, 2 shots/s. |
+| **MG nest** | 70 | 10 shots/s within 4.5 tiles. Shreds a packed lane, wasted in the open. |
+| **Catapult** | 60 | Lobs a boulder at the densest crowd within 14 tiles (not closer than 3). Everything near the impact dies and is thrown outward, and the crowd around panics. |
+| **Floodlight** | 40 | Lights a big pool in the dark; raiders in it keep getting frightened. |
+| **Mine** | 15 | Hidden, so it doesn't change routes. Blows up the first raider to step on it, along with everyone nearby. |
 
-Upgrades (rate, radius, HP) by day. Every defence has HP and can be destroyed (see 3).
+Repair by day costs 60% of the price of the missing HP. Selling refunds the value scaled by HP.
 
 ## 5. The horde
 
-### 5.1 Movement
+### 5.1 Movement and decisions
 
-- One **flow field** per goal (the beacon; later also structures and the keeper) steers every raider. Raiders follow it, slide along walls and keep apart through a **crowd-density grid**, with no pairwise checks.
-- When a wall blocks the way, the field routes around it; if there's no way round, the front ranks attack the wall.
+- Shared **flow fields** steer every raider (see `core/flow_planner.gd`). Raiders follow them, slide along walls and keep apart through a **crowd-density grid**, with no pairwise checks.
+- **Every decision is a cost weighing,** re-evaluated all night as fields are re-planned:
+  - **Break or bypass:** a structure costs its remaining HP as a detour, scaled by the type's reluctance to break things.
+  - **Danger:** deaths and gunfire mark cells as dangerous. Danger fades over about 17 s and costs superlinearly, so a spot where many died is avoided far more than scattered deaths suggest.
+- **Personality:** each raider has a caution score from −5 (reckless) to +5 (careful), leaning careful. It decides how much detour they'll take to avoid danger (three bands share fields) and how easily they scare. When a lane turns deadly, the careful ones peel off to other routes while the reckless ones charge on.
+- Fleeing raiders run downhill to the nearest map edge and leave there.
 
 ### 5.2 Fear (the core system)
 
@@ -90,27 +94,27 @@ This is v1's stance meter moved from the individual to the crowd: individual val
 
 ### 5.3 Raider types
 
-Few, readable at a glance by silhouette and colour, each changing how fear moves:
-
 | Type | Look | Role |
 |---|---|---|
-| Grunt | small figure, drab coat | The mass. Average courage. |
-| Brute | bigger, red | Tough and brave. Its courage props up those around it. |
-| Sniper | thin, long rifle | Stays back and shoots the keeper and the floodlights. |
-| Officer | figure with a banner | Aura: nearby raiders recover courage faster. Killing it is a fear burst. |
-| Sapper | carries a charge | Runs for walls and blows them up. |
+| Grunt | drab coat | The mass. Average courage. |
+| Brute | bigger, red | Tough (5 HP), brave, breaks walls rather than walk around. |
+| Sniper | green hood | Shoots turrets and catapults from 5 tiles. |
+| Officer | dark coat, red band | Cancels most of the shock around him. Kill him first. |
+| Sapper | orange vest (from night 2) | Paths almost purely through walls and blows them up. |
+| **Warlord** | a huge officer (boss nights) | Never panics, rallies fleeing raiders within 6 tiles. His death sends a wave of fear across the map. |
 
 ### 5.4 Nights
 
-- The night preview lists types and rough counts ("~1,800 grunts, 40 brutes, 3 officers") and where they come from.
-- Raiders arrive in **streams** from a few edge points over the first minutes, so the flow is readable.
-- Night 1 is a few hundred; later nights reach thousands. Boss nights every 4th: a warlord with a large aura.
+- **8 nights** until the rescue ship lands. Waves grow from 500 to 9,500 and stream in from 2–4 edge points over 40 s.
+- **Boss nights 4 and 8:** the warlord arrives halfway through with a brute escort.
+- **Darkness:** at night you only see what floodlights, the keeper's lantern, the beacon, muzzle flashes, flares and blasts light up.
+- By day the map shows the spawn points and the route the bulk of the horde will take, which updates live as you build.
 
 ## 6. Map and view
 
-- **Top-down**, square tiles of **16 px**, pixel art. Raider sprites about 6×8 px with a 2–4 frame walk cycle, readable as little humanoids.
-- Hand-made level files (`levels/`) as in v1: the ridge with the beacon, the dead town, pines, a frozen pond.
-- Terrain: open, road (faster), ice (slippery, slower to turn), rock and buildings (block), pines (slow, block sight of defences).
+- **Top-down**, square tiles of **16 px**, in a flat colony-sim style. Ground is muted and flat. Rock and walls are merged, outlined blocks; trees are round with soft shadows. A faint build grid shows by day.
+- Raiders are pawns generated in code: a round head on a rounded body with one outline, a colour per type, and arms up when panicking. Killed raiders ragdoll (they're thrown, spin, bounce and lie there for 12 s).
+- **Level 1, the Graywell pass:** a valley between cliffs with the beacon in the middle. A river with two bridges cuts the east side, and the open west plain has two ruins. It's mostly free ground, so you build the defences yourself.
 
 ## 7. Economy
 
@@ -138,15 +142,15 @@ Few, readable at a glance by silhouette and colour, each changing how fear moves
 
 Each milestone ships with tests and leaves the game playable; Àlex playtests each one before merging.
 
-| # | Milestone | Done when |
+| # | Milestone | State |
 |---|---|---|
-| R0 | **Spike** (done): horde on a flow field, density separation, panic spread, top-down, humanoid sprites, automatic turrets, walls that reroute the horde live, destructible structures with break-or-bypass | 10,000 raiders at 60 FPS; turrets kill, kills scare, walls reroute, a sealed ring gets broken at its weakest point. |
-| R1 | **Horde core:** move the spike into a deterministic `core/horde.gd` with tests; top-down level renderer with art; keeper movement and auto-fire | Determinism test; a scare test (a kill makes neighbours' courage drop; a rout reaches the edge). |
-| R2 | **Defences and the day phase:** walls (no-seal check), gun turret, floodlight; scrap, building, selling; night preview | A full 3-night run plays; scrap totals add up. |
-| R3 | **Fear in full:** contagion, routing with loot, rallying, officers; panic visible in the sprites | A killed officer starts a measurable rout in a test crowd. |
-| R4 | **More defences and types:** machine-gun nest, mortar, mines; brute, sniper, sapper; keeper abilities | Each new piece has a behaviour test. |
-| R5 | **Nights 1–8, boss nights, balance tooling** | Headless runs of whole nights produce stats. |
-| R6 | **Art, sound, juice** | Looks and feels finished. |
+| R0 | **Spike:** horde on flow fields, density separation, panic spread, humanoid sprites, turrets, walls that reroute, break-or-bypass | Done (PR 5) |
+| R1 | **Playable loop:** day building, finite growing nights, scrap, win/lose, how-to-play card, colony-sim style, ragdolls, catapult, danger-aware personalities | Done (PR 5) |
+| R2 | **Building matters:** repair, floodlights, mines, cheap walls and drag-build, open designed level, snipers/officers/sappers, tested `FlowPlanner`, balance with simulated players (a walled funnel beats turret spam) | Done (PR 6) |
+| R3 | **Night and the keeper:** darkness and lights, keeper HP and abilities (flare, charge, fix), 8 nights with warlord boss nights, MG nest | In progress |
+| R4 | **Horde core:** move the rest of the horde step into a deterministic, tested `core/horde.gd` (fear, spawning, combat); headless stats for whole nights | Next |
+| R5 | **Campaign:** more levels, upgrades between nights, the night preview with type counts | |
+| R6 | **Art, sound, juice** | |
 
 ## 10. Open questions
 

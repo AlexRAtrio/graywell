@@ -95,10 +95,21 @@ const THREAT_SEEN := 0.8
 # it get furious instead of scared. The chance rises with how bloody it was
 # and with how reckless each one is. Furious raiders feel no fear, ignore
 # danger and push on through that same spot for FURY_SECONDS, a little faster.
-const FURY_CHANCE := 0.35
+const FURY_CHANCE := 0.5
 const FURY_RADIUS := 4.5
 const FURY_SECONDS := 9.0
 const FURY_SPEED := 1.2
+# Variety: each spawn point's warband gets a temperament for the night
+# (-3 bloodthirsty .. +2 wary), shifting its raiders' caution; each raider
+# also has its own pace.
+const TEMPER_MIN := -3
+const TEMPER_MAX := 2
+const PACE_MIN := 0.8
+const PACE_MAX := 1.3
+# Aggression: raiders with caution at or below AGGRO_CAUTION (on 0..10) who
+# pass within LURE_RANGE tiles of a gun, catapult or light go and wreck it.
+const AGGRO_CAUTION := 4
+const LURE_RANGE := 2.5
 # Ragdolls: the killing shot throws the body back and up; it spins, bounces,
 # slides to a stop lying down, stays a while and fades.
 const CORPSE_MAX := 2500
@@ -165,6 +176,9 @@ var boss := PackedByteArray()           # 1 = the warlord
 var scout := PackedByteArray()          # 0 = not a scout, 1 = scouting, 2 = heading home
 var nerve := PackedFloat32Array()       # how hard fear hits this one (0.3 .. 1.7)
 var fury := PackedFloat32Array()        # > 0: seconds left pressing on regardless
+var pace := PackedFloat32Array()        # walking speed multiplier
+var _temper: Array[int] = []            # per spawn point, this night
+var _lure := PackedInt32Array()         # per cell: index of a nearby defence cell, or -1
 var _scout_t := 0.0
 var _seen := {}                         # defences the scouts have reported tonight
 var warlord_at := Vector2(-999, -999)   # where the warlord is (off-map: none)
@@ -312,7 +326,7 @@ func _new_game() -> void:
 
 
 func _alloc() -> void:
-	for arr_name: String in ["pos", "prev", "courage", "bucket_of", "kind", "hp", "fleeing", "flee_t", "born", "stepped_at", "caution", "boss", "scout", "nerve", "fury"]:
+	for arr_name: String in ["pos", "prev", "courage", "bucket_of", "kind", "hp", "fleeing", "flee_t", "born", "stepped_at", "caution", "boss", "scout", "nerve", "fury", "pace"]:
 		var arr: Variant = get(arr_name)
 		arr.resize(CAPACITY)
 		set(arr_name, arr)
@@ -393,7 +407,37 @@ func _field_of(t: int, caution_value: int) -> int:
 
 ## Every field from scratch (on building or a new game). Routing lives in
 ## core/flow_planner.gd (tested); this keeps it fed with the structures.
+## For every cell, the nearest defence (gun, catapult, light) within
+## LURE_RANGE tiles, as a cell index, or -1.
+func _rebuild_lure() -> void:
+	_lure.resize(grid.cell_count())
+	_lure.fill(-1)
+	var best := PackedFloat32Array()
+	best.resize(grid.cell_count())
+	best.fill(1e9)
+	var r := ceili(LURE_RANGE)
+	var targets: Array[Vector2i] = []
+	for st: Dictionary in turrets:
+		targets.append(st["cell"])
+	for st: Dictionary in catapults:
+		targets.append(st["cell"])
+	for c: Vector2i in lights:
+		targets.append(c)
+	for c: Vector2i in targets:
+		for dy: int in range(-r, r + 1):
+			for dx: int in range(-r, r + 1):
+				var q := c + Vector2i(dx, dy)
+				if not grid.in_bounds(q):
+					continue
+				var d := float(dx * dx + dy * dy)
+				var qi := grid.index_of(q)
+				if d <= LURE_RANGE * LURE_RANGE and d < best[qi]:
+					best[qi] = d
+					_lure[qi] = grid.index_of(c)
+
+
 func _build_flow() -> void:
+	_rebuild_lure()
 	if planner == null:
 		var hp_of := {}
 		for c: Vector2i in structures:
@@ -504,6 +548,11 @@ func _sell(c: Vector2i) -> void:
 
 
 func _remove_structure(c: Vector2i) -> void:
+	_remove_structure_only(c)
+	_rebuild_lure()
+
+
+func _remove_structure_only(c: Vector2i) -> void:
 	structures.erase(c)
 	grid.set_terrain(c, TileGrid.Terrain.OPEN)
 	for t: Dictionary in turrets.duplicate():
@@ -542,6 +591,9 @@ func _pick_spawn_points() -> void:
 				ok = false
 		if ok:
 			spawn_points.append(c)
+	_temper.clear()
+	for k: int in range(spawn_points.size()):
+		_temper.append(_rng.randi_range(TEMPER_MIN, TEMPER_MAX))
 
 
 func _start_night() -> void:
@@ -645,7 +697,19 @@ func _add_raider(at: Vector2) -> void:
 	hp[i] = TYPE_HP[t]
 	courage[i] = _rng.randf_range(0.7, 1.0)
 	# Caution: a rough bell curve over -5..+5, so most are near 0.
-	caution[i] = clampi(6 + _rng.randi_range(-3, 3) + _rng.randi_range(-2, 2), 0, 10)
+	var tmp := 0
+	var spi := spawn_points.find(Vector2i(at.round()))
+	if spi < 0:
+		var best := 1e9
+		for k: int in range(spawn_points.size()):
+			var dd := Vector2(spawn_points[k]).distance_squared_to(at)
+			if dd < best:
+				best = dd
+				spi = k
+	if spi >= 0 and spi < _temper.size():
+		tmp = _temper[spi]
+	caution[i] = clampi(5 + tmp + _rng.randi_range(-3, 3) + _rng.randi_range(-2, 2), 0, 10)
+	pace[i] = _rng.randf_range(PACE_MIN, PACE_MAX)
 	fleeing[i] = 0
 	boss[i] = 0
 	scout[i] = 0
@@ -680,6 +744,7 @@ func _remove_raider(i: int) -> void:
 		scout[i] = scout[n]
 		nerve[i] = nerve[n]
 		fury[i] = fury[n]
+		pace[i] = pace[n]
 		flee_t[i] = flee_t[n]
 		born[i] = born[n]
 		stepped_at[i] = stepped_at[n]
@@ -757,7 +822,7 @@ func _step(from: int, to: int, dt: float) -> void:
 		var cy := clampi(roundi(p.y), 0, MAP_H - 1)
 		# Furious raiders follow the reckless field: danger doesn't turn them.
 		var dir: Vector2 = flows[_field_of(t, 0 if fury[i] > 0.0 else caution[i])][cx + cy * w]
-		var speed := SPEED * (FURY_SPEED if fury[i] > 0.0 else 1.0)
+		var speed := SPEED * pace[i] * (FURY_SPEED if fury[i] > 0.0 else 1.0)
 		if fleeing[i]:
 			dir = flee_field[cx + cy * w]
 			speed = FLEE_SPEED
@@ -772,6 +837,17 @@ func _step(from: int, to: int, dt: float) -> void:
 					continue
 				_damage_structure(ahead, TYPE_DPS[t] * dt)
 				speed = 0.0
+		# The bloodthirsty go for any gun or light they pass.
+		if not fleeing[i] and scout[i] == 0 and (caution[i] <= AGGRO_CAUTION or fury[i] > 0.0) and _lure.size() > 0:
+			var li := _lure[cx + cy * w]
+			if li >= 0:
+				var lc := grid.cell_at_index(li)
+				if structures.has(lc):
+					if p.distance_squared_to(Vector2(lc)) < 1.0:
+						_damage_structure(lc, maxf(TYPE_DPS[t], 0.5) * dt)
+						speed = 0.0
+					else:
+						dir = (Vector2(lc) - p).normalized()
 		if scout[i] != 0 and not fleeing[i]:
 			speed = SCOUT_SPEED
 			if scout[i] == 2:
@@ -1102,7 +1178,7 @@ func _explode(at: Vector2, r: float, extra: float) -> void:
 	_maybe_fury(at, victims.size())
 
 
-## Sometimes a slaughter makes the group around it furious rather than
+## Each spawn point's warband has its own temper (shown by day: bloodthirsty, steady or wary), and raiders walk at different paces. Reckless raiders go out of their way to wreck guns and lights they pass. Sometimes a slaughter makes the group around it furious rather than
 ## afraid: they rally and push through the same spot.
 func _maybe_fury(at: Vector2, dead: int) -> void:
 	if phase != "night" or dead < 3:
@@ -1503,7 +1579,10 @@ func _draw_fx() -> void:
 			var pulse := 0.5 + 0.5 * sin(map.time * 4.0)
 			_fx.draw_circle(p, 10.0 + 4.0 * pulse, Color(1, 0.3, 0.2, 0.25))
 			_fx.draw_circle(p, 5.0, Color("#bd432b"))
-			_fx.draw_string(ThemeDB.fallback_font, p + Vector2(10, -6), "~%d" % per_point,
+			var ti := spawn_points.find(sp)
+			var tv: int = _temper[ti] if ti >= 0 and ti < _temper.size() else 0
+			var mood := "bloodthirsty" if tv <= -2 else ("wary" if tv >= 1 else "steady")
+			_fx.draw_string(ThemeDB.fallback_font, p + Vector2(10, -6), "~%d %s" % [per_point, mood],
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#ffe0d0"))
 		if grid.in_bounds(_hover):
 			var r := Rect2(Vector2(_hover) * TILE, Vector2(TILE, TILE))
@@ -1594,7 +1673,7 @@ func _build_ui() -> void:
 
 
 const HELP_TEXT := """[b]HOLD THE BEACON FOR 8 NIGHTS[/b]
-A rescue ship is coming, guided by your beacon. It lands after the eighth night. The horde sends [color=#e8e08a]scouts[/color] (pale yellow) ahead to find your defences, and works out roughly where your guns must be from where its raiders die. Sometimes a slaughter makes the raiders around it [color=#e07a6a]furious[/color] (red flush) instead of afraid: they stop fearing and push through that same spot for a while. Raiders who get away (routed, or scouts back home) tell the horde what they saw: the more survivors, the more it knows next night (red on the map by day). Old knowledge fades, so moving your guns fools it. On nights 4 and 8 a [color=#d47a6a]warlord[/color] comes: he never panics and rallies raiders round him (red circle). Kill him and the horde breaks. Each night a horde walks in from the map edges and heads for the beacon (centre). Every raider that touches it takes 1 HP. At 0 you lose.
+A rescue ship is coming, guided by your beacon. It lands after the eighth night. The horde sends [color=#e8e08a]scouts[/color] (pale yellow) ahead to find your defences, and works out roughly where your guns must be from where its raiders die. Each spawn point's warband has its own temper (shown by day: bloodthirsty, steady or wary), and raiders walk at different paces. Reckless raiders go out of their way to wreck guns and lights they pass. Sometimes a slaughter makes the raiders around it [color=#e07a6a]furious[/color] (red flush) instead of afraid: they stop fearing and push through that same spot for a while. Raiders who get away (routed, or scouts back home) tell the horde what they saw: the more survivors, the more it knows next night (red on the map by day). Old knowledge fades, so moving your guns fools it. On nights 4 and 8 a [color=#d47a6a]warlord[/color] comes: he never panics and rallies raiders round him (red circle). Kill him and the horde breaks. Each night a horde walks in from the map edges and heads for the beacon (centre). Every raider that touches it takes 1 HP. At 0 you lose.
 
 [b]DAY[/b]  (time is stopped, take your time)
 [color=#ff9a80]Red markers[/color] = where tonight's horde comes from. [color=#ff9a80]Red line[/color] = the route it will walk.

@@ -39,7 +39,16 @@ A hero unit you control directly.
   - **Repair:** channel to heal a structure.
 - The keeper is a strong unit, not an army: it plugs gaps and turns a wavering flank into a rout.
 
-## 3. Defences (automatic)
+## 3. Building: you control the flow
+
+Building is the main lever of the game. The horde always takes the shortest open path to the beacon, so **every wall you place reroutes thousands of raiders at once** (the shared flow field is rebuilt). You decide where the crowd goes, where it bunches up, and which turrets it has to walk past.
+
+- **Mazing is allowed and encouraged.** Long funnels past turrets, choke points under a floodlight, a detour across the ice.
+- **Density is a weapon.** Fear spreads through crowd cells, so a packed funnel breaks far more easily than a loose crowd. A kill zone is where you squeeze the horde and then scare it.
+- **No full seal:** a wall that would cut every path from the edges to the beacon is refused (open question: allow it, and have the front ranks and sappers break through the weakest wall instead).
+- **When to build:** mostly by day, with the clock stopped. At night you can still build, repair and sell while paused, at a higher price, to patch a breach or open a new funnel mid-wave.
+
+## 4. Defences (automatic)
 
 Every building works on its own: **it shoots at rate X at targets inside radius Y.** You choose what and where.
 
@@ -54,14 +63,14 @@ Every building works on its own: **it shoots at rate X at targets inside radius 
 
 Upgrades (rate, radius, HP) by day. **Walls can't seal the beacon off completely**: placement is refused if no path is left.
 
-## 4. The horde
+## 5. The horde
 
-### 4.1 Movement
+### 5.1 Movement
 
 - One **flow field** per goal (the beacon; later also structures and the keeper) steers every raider. Raiders follow it, slide along walls and keep apart through a **crowd-density grid**, with no pairwise checks.
 - When a wall blocks the way, the field routes around it; if there's no way round, the front ranks attack the wall.
 
-### 4.2 Fear (the core system)
+### 5.2 Fear (the core system)
 
 Each raider has a **courage** value. It drops from:
 
@@ -77,7 +86,7 @@ and recovers slowly when nothing bad is happening, faster near an officer.
 
 This is v1's stance meter moved from the individual to the crowd: individual values, but they spread through local density, which is cheap to compute for tens of thousands of raiders.
 
-### 4.3 Raider types
+### 5.3 Raider types
 
 Few, readable at a glance by silhouette and colour, each changing how fear moves:
 
@@ -89,24 +98,24 @@ Few, readable at a glance by silhouette and colour, each changing how fear moves
 | Officer | figure with a banner | Aura: nearby raiders recover courage faster. Killing it is a fear burst. |
 | Sapper | carries a charge | Runs for walls and blows them up. |
 
-### 4.4 Nights
+### 5.4 Nights
 
 - The night preview lists types and rough counts ("~1,800 grunts, 40 brutes, 3 officers") and where they come from.
 - Raiders arrive in **streams** from a few edge points over the first minutes, so the flow is readable.
 - Night 1 is a few hundred; later nights reach thousands. Boss nights every 4th: a warlord with a large aura.
 
-## 5. Map and view
+## 6. Map and view
 
 - **Top-down**, square tiles of **16 px**, pixel art. Raider sprites about 6×8 px with a 2–4 frame walk cycle, readable as little humanoids.
 - Hand-made level files (`levels/`) as in v1: the ridge with the beacon, the dead town, pines, a frozen pond.
 - Terrain: open, road (faster), ice (slippery, slower to turn), rock and buildings (block), pines (slow, block sight of defences).
 
-## 6. Economy
+## 7. Economy
 
 - Starting scrap, plus scrap per kill by type, plus loot from routs.
 - Day: build, upgrade, repair, sell (full refund the same day).
 
-## 7. Technical architecture
+## 8. Technical architecture
 
 **Stack:** Godot 4.x, GDScript with static typing, gdUnit4, pixel-perfect 2D (`canvas_items`, integer scaling, nearest filtering, base 640×360).
 
@@ -115,7 +124,7 @@ Few, readable at a glance by silhouette and colour, each changing how fear moves
 **Horde at scale:**
 
 - Data-oriented: raiders are rows in packed arrays (`PackedVector2Array` positions, `PackedFloat32Array` courage, `PackedByteArray` type and state), not objects or nodes.
-- Shared flow fields per goal, recomputed only when walls change.
+- Shared flow fields per goal, recomputed only when walls change (about 100 ms on a 96×64 map in GDScript in the spike: fine by day or paused, to be made incremental for mid-night building).
 - Crowd-density and fear-density grids, updated incrementally as raiders change cell.
 - Updates are **time-sliced**: a tick updates the whole horde, spread over the frames between ticks; drawing interpolates.
 - Drawn with one `MultiMeshInstance2D` per raider type, with per-instance colour and animation frame.
@@ -123,13 +132,13 @@ Few, readable at a glance by silhouette and colour, each changing how fear moves
 
 **Rules:** core/ never touches the scene tree; same seed + same commands = same game; all balance numbers live in `config/*.json`, hot-reloaded in debug builds.
 
-## 8. Milestones
+## 9. Milestones
 
 Each milestone ships with tests and leaves the game playable; Àlex playtests each one before merging.
 
 | # | Milestone | Done when |
 |---|---|---|
-| R0 | **Spike** (done): horde on a flow field, density separation, panic spread, top-down, humanoid sprites, automatic turrets | 20,000 raiders at 60 FPS; turrets kill and kills scare. |
+| R0 | **Spike** (done): horde on a flow field, density separation, panic spread, top-down, humanoid sprites, automatic turrets, walls that reroute the horde live | 10,000 raiders at 60 FPS; turrets kill, kills scare, walls reroute. |
 | R1 | **Horde core:** move the spike into a deterministic `core/horde.gd` with tests; top-down level renderer with art; keeper movement and auto-fire | Determinism test; a scare test (a kill makes neighbours' courage drop; a rout reaches the edge). |
 | R2 | **Defences and the day phase:** walls (no-seal check), gun turret, floodlight; scrap, building, selling; night preview | A full 3-night run plays; scrap totals add up. |
 | R3 | **Fear in full:** contagion, routing with loot, rallying, officers; panic visible in the sprites | A killed officer starts a measurable rout in a test crowd. |
@@ -137,7 +146,7 @@ Each milestone ships with tests and leaves the game playable; Àlex playtests ea
 | R5 | **Nights 1–8, boss nights, balance tooling** | Headless runs of whole nights produce stats. |
 | R6 | **Art, sound, juice** | Looks and feels finished. |
 
-## 9. Open questions
+## 10. Open questions
 
 - Does the keeper need manual targeting at all, or is auto-fire plus abilities enough?
 - Should defences cost upkeep (scrap per night) to stop endless turret carpets?

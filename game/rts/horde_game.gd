@@ -72,9 +72,15 @@ const BUILD := {
 	"turret": {"cost": 30, "hp": 60.0, "range": 6.0, "rate": 2.5},
 	# Lobs a boulder at the thickest crowd in range; everything near the impact
 	# dies and is thrown outward. Slow, can't hit close.
+	# Floodlight: raiders in its glow are frightened all night long.
+	"light": {"cost": 40, "hp": 30.0, "radius": 4.5, "fear": 0.35},
+	# Mine: hidden in the ground (raiders don't see it, so it doesn't block),
+	# goes off once when a raider steps on it.
+	"mine": {"cost": 15, "radius": 1.3},
 	"catapult": {"cost": 60, "hp": 50.0, "range": 14.0, "min_range": 3.0, "rate": 0.35, "radius": 1.6, "flight": 1.1},
 }
 const SCARE_COOLDOWN := 8.0
+const REPAIR_SHARE := 0.6       # repairing costs this share of the price of the missing HP
 const SCATTER_SECONDS := 25.0  # a raider who keeps fleeing this long fades away
 const FADE := 0.6               # seconds to fade in at spawn and out when scattering
 
@@ -121,6 +127,9 @@ var dist := PackedInt32Array()
 var structures := {}
 var turrets: Array[Dictionary] = []
 var catapults: Array[Dictionary] = []
+var lights: Array[Vector2i] = []
+var mines := {}                          # cell -> true
+var _light_t := 0.0
 var _boulders: Array[Dictionary] = []   # {from, to, t, dur}
 var _blasts: Array[Dictionary] = []     # {p, t}: dust rings
 var keeper := {}
@@ -193,6 +202,8 @@ func _new_game() -> void:
 	map.structures = structures
 	turrets.clear()
 	catapults.clear()
+	lights.clear()
+	mines.clear()
 	_boulders.clear()
 	_blasts.clear()
 	_nbr = PackedInt32Array()
@@ -512,6 +523,8 @@ func _dijkstra(enter: PackedFloat32Array) -> PackedFloat32Array:
 # --- Structures and building -------------------------------------------------------
 
 func can_place(what: String, c: Vector2i) -> bool:
+	if what == "mine" and mines.has(c):
+		return false
 	return (phase == "day" and grid.in_bounds(c) and grid.get_terrain(c) == TileGrid.Terrain.OPEN
 		and TileGrid.distance(c, map.beacon) > 1 and scrap >= float(BUILD[what]["cost"])
 		and Vector2i(Vector2(keeper["pos"]).round()) != c)
@@ -519,11 +532,18 @@ func can_place(what: String, c: Vector2i) -> bool:
 
 func _place(what: String, c: Vector2i, free: bool = false) -> void:
 	var spec: Dictionary = BUILD[what]
+	if what == "mine":
+		mines[c] = true
+		if not free:
+			scrap -= int(spec["cost"])
+		return
 	grid.set_terrain(c, TileGrid.Terrain.WALL)
 	structures[c] = {"kind": what, "hp": spec["hp"], "max_hp": spec["hp"]}
 	if what == "turret":
 		turrets.append({"pos": Vector2(c), "cell": c, "range": spec["range"], "rate": spec["rate"],
 			"cooldown": 0.0, "target": -1, "best": 1e9})
+	if what == "light":
+		lights.append(c)
 	if what == "catapult":
 		catapults.append({"pos": Vector2(c), "cell": c, "cooldown": 1.0, "arm": 0.0})
 	if not free:
@@ -532,8 +552,31 @@ func _place(what: String, c: Vector2i, free: bool = false) -> void:
 	map.queue_redraw()
 
 
+func repair_cost(c: Vector2i) -> int:
+	if not structures.has(c):
+		return 0
+	var st: Dictionary = structures[c]
+	var missing := 1.0 - float(st["hp"]) / float(st["max_hp"])
+	return ceili(float(BUILD[st["kind"]]["cost"]) * missing * REPAIR_SHARE)
+
+
+## Repairing by day: pay for the missing HP, cheaper than rebuilding.
+func _repair(c: Vector2i) -> void:
+	var cost := repair_cost(c)
+	if phase != "day" or cost <= 0 or scrap < cost:
+		return
+	scrap -= cost
+	structures[c]["hp"] = structures[c]["max_hp"]
+	_repath_dirty = true
+	_build_flow()
+
+
 ## Selling by day refunds the cost, scaled by how damaged it is.
 func _sell(c: Vector2i) -> void:
+	if phase == "day" and mines.has(c):
+		mines.erase(c)
+		scrap += int(BUILD["mine"]["cost"])
+		return
 	if phase != "day" or not structures.has(c):
 		return
 	var st: Dictionary = structures[c]
@@ -550,6 +593,7 @@ func _remove_structure(c: Vector2i) -> void:
 	for t: Dictionary in catapults.duplicate():
 		if t["cell"] == c:
 			catapults.erase(t)
+	lights.erase(c)
 	_repath_dirty = true
 	map.queue_redraw()
 
@@ -752,6 +796,11 @@ func _step(from: int, to: int, dt: float) -> void:
 				np = p
 		var ncx := clampi(roundi(np.x), 0, w - 1)
 		var ncy := clampi(roundi(np.y), 0, MAP_H - 1)
+		if mines.has(Vector2i(ncx, ncy)):
+			mines.erase(Vector2i(ncx, ncy))
+			_relocate(i, np)
+			_explode(Vector2(ncx, ncy), float(BUILD["mine"]["radius"]), 2.0)
+			continue
 		if not fleeing[i] and Vector2i(ncx, ncy) == map.beacon:
 			beacon_hp -= 1
 			_remove_raider(i)
@@ -906,6 +955,25 @@ func _kill(i: int, push_dir: Vector2 = Vector2.ZERO, blast: float = 1.0) -> void
 
 ## Catapults: when loaded, aim at the raider in range standing in the densest
 ## crowd (from a sample), and lob a boulder that lands after `flight` seconds.
+func _update_lights(delta: float) -> void:
+	_light_t += delta
+	if _light_t < 0.5:
+		return
+	_light_t -= 0.5
+	var spec: Dictionary = BUILD["light"]
+	var r: float = spec["radius"]
+	var steps := ceili(r / BUCKET)
+	for c: Vector2i in lights:
+		var at := Vector2(c)
+		for iy: int in range(-steps, steps + 1):
+			for ix: int in range(-steps, steps + 1):
+				var off := Vector2(ix, iy) * BUCKET
+				if off.length_squared() <= r * r:
+					var b := _bucket(at + off)
+					if b >= 0 and b < shock.size() and dens[b] > 0:
+						shock[b] += float(spec["fear"])
+
+
 func _update_catapults(delta: float) -> void:
 	var spec: Dictionary = BUILD["catapult"]
 	for cat: Dictionary in catapults:
@@ -945,8 +1013,12 @@ func _update_catapults(delta: float) -> void:
 
 
 func _impact(at: Vector2) -> void:
-	var r: float = BUILD["catapult"]["radius"]
-	_blasts.append({"p": at, "t": 0.0})
+	_explode(at, float(BUILD["catapult"]["radius"]), 1.0)
+
+
+## Everything within r dies and is thrown outward; the crowd around panics.
+func _explode(at: Vector2, r: float, extra: float) -> void:
+	_blasts.append({"p": at, "t": 0.0, "r": r})
 	_splats.append({"p": at, "t": CORPSE_STAY})
 	_scare(at, r * 2.5, true)
 	var victims: Array[int] = []
@@ -958,7 +1030,7 @@ func _impact(at: Vector2) -> void:
 	for i: int in victims:
 		var off := pos[i] - at
 		var closeness := 1.0 - off.length() / r
-		_kill(i, off.normalized() if off.length() > 0.05 else Vector2.from_angle(_rng.randf() * TAU), 1.5 + 2.5 * closeness)
+		_kill(i, off.normalized() if off.length() > 0.05 else Vector2.from_angle(_rng.randf() * TAU), (1.5 + 2.5 * closeness) * extra)
 
 
 ## The keeper's shout: a burst of fear where you click (night, on a cooldown).
@@ -1039,6 +1111,7 @@ func _night_frame(delta: float) -> void:
 		_shoot(s, delta, Color("#ffe27a"))
 	_shoot(keeper, delta, Color("#9fd0ff"))
 	_update_catapults(delta)
+	_update_lights(delta)
 	_update_corpses(delta)
 	for f: Dictionary in _tracers:
 		f["t"] = float(f["t"]) - delta
@@ -1111,6 +1184,25 @@ func _draw_fx() -> void:
 		_fx.draw_line(p, tip - Vector2.from_angle(aim), Color("#4a4e54"), 2.0)
 		_fx.draw_circle(p, 4.5, INK)
 		_fx.draw_circle(p, 3.5, Color("#5b6067"))
+	for c: Vector2i in lights:
+		var p := Vector2(c) * TILE + Vector2(8, 8)
+		var lr := float(BUILD["light"]["radius"]) * TILE
+		if phase == "night":
+			var flick := 0.9 + 0.1 * sin(map.time * 13.0 + c.x)
+			_fx.draw_circle(p, lr, Color(1.0, 0.92, 0.6, 0.10 * flick))
+			_fx.draw_circle(p, lr * 0.6, Color(1.0, 0.92, 0.6, 0.08 * flick))
+		else:
+			_fx.draw_arc(p, lr, 0.0, TAU, 48, Color(0.6, 0.5, 0.1, 0.3), 1.0)
+		_fx.draw_rect(Rect2(p - Vector2(6, 6), Vector2(12, 12)), INK)
+		_fx.draw_rect(Rect2(p - Vector2(4, 4), Vector2(8, 8)), Color("#6c7177"))
+		_fx.draw_circle(p, 3.5, INK)
+		_fx.draw_circle(p, 2.5, Color("#ffe9a0"))
+	for c: Vector2i in mines:
+		var p := Vector2(c) * TILE + Vector2(8, 8)
+		_fx.draw_circle(p, 3.0, INK)
+		_fx.draw_circle(p, 2.0, Color("#5b5348"))
+		if fmod(map.time, 1.0) < 0.5:
+			_fx.draw_rect(Rect2(p - Vector2(0.5, 0.5), Vector2(1, 1)), Color("#ff4a2f"))
 	for cat: Dictionary in catapults:
 		var p: Vector2 = cat["pos"] * TILE + Vector2(8, 8)
 		if phase == "day":
@@ -1137,7 +1229,7 @@ func _draw_fx() -> void:
 	for bl: Dictionary in _blasts:
 		var p: Vector2 = Vector2(bl["p"]) * TILE + Vector2(8, 8)
 		var f := float(bl["t"]) / 0.6
-		var rr := float(BUILD["catapult"]["radius"]) * TILE * (0.4 + f)
+		var rr := float(bl.get("r", 1.6)) * TILE * (0.4 + f)
 		_fx.draw_circle(p, rr, Color(0.75, 0.7, 0.62, 0.45 * (1.0 - f)))
 		_fx.draw_arc(p, rr, 0.0, TAU, 32, Color(0.95, 0.9, 0.8, 0.8 * (1.0 - f)), 2.0)
 	for c: Vector2i in structures:
@@ -1179,7 +1271,19 @@ func _draw_fx() -> void:
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#ffe0d0"))
 		if grid.in_bounds(_hover):
 			var r := Rect2(Vector2(_hover) * TILE, Vector2(TILE, TILE))
-			var ok := can_place(tool, _hover) if tool != "sell" else structures.has(_hover)
+			var ok := false
+			match tool:
+				"sell":
+					ok = structures.has(_hover) or mines.has(_hover)
+				"repair":
+					ok = repair_cost(_hover) > 0 and scrap >= repair_cost(_hover)
+				_:
+					ok = can_place(tool, _hover)
+			if tool == "repair" and repair_cost(_hover) > 0:
+				_fx.draw_string(ThemeDB.fallback_font, Vector2(_hover) * TILE + Vector2(16, -2), "%d" % repair_cost(_hover),
+					HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.WHITE)
+			if tool == "light" and ok:
+				_fx.draw_arc(Vector2(_hover) * TILE + Vector2(8, 8), float(BUILD["light"]["radius"]) * TILE, 0.0, TAU, 48, Color(1, 1, 0.7, 0.4), 1.0)
 			_fx.draw_rect(r, Color(1, 1, 1, 0.8) if ok else Color(1, 0.3, 0.2, 0.8), false, 1.0)
 			if (tool == "turret" or tool == "catapult") and ok:
 				_fx.draw_arc(r.get_center(), float(BUILD[tool]["range"]) * TILE, 0.0, TAU, 96, Color(1, 1, 1, 0.3), 1.0)
@@ -1217,6 +1321,9 @@ func _build_ui() -> void:
 		["wall", "Wall %d" % BUILD["wall"]["cost"], _set_tool.bind("wall")],
 		["turret", "Turret %d" % BUILD["turret"]["cost"], _set_tool.bind("turret")],
 		["catapult", "Catapult %d" % BUILD["catapult"]["cost"], _set_tool.bind("catapult")],
+		["light", "Light %d" % BUILD["light"]["cost"], _set_tool.bind("light")],
+		["mine", "Mine %d" % BUILD["mine"]["cost"], _set_tool.bind("mine")],
+		["repair", "Repair", _set_tool.bind("repair")],
 		["sell", "Sell", _set_tool.bind("sell")],
 		["start", "Start night", _start_night],
 		["pause", "Pause", _toggle_pause],
@@ -1231,7 +1338,7 @@ func _build_ui() -> void:
 		b.pressed.connect(spec[2])
 		bar.add_child(b)
 		_buttons[spec[0]] = b
-	for t: String in ["wall", "turret", "catapult", "sell"]:
+	for t: String in ["wall", "turret", "catapult", "light", "mine", "repair", "sell"]:
 		_buttons[t].toggle_mode = true
 	_help = _make_help_card()
 	layer.add_child(_help)
@@ -1257,7 +1364,9 @@ Each night a horde walks in from the map edges and heads for the beacon (centre)
 [b]1[/b] Wall (5 scrap): blocks the way. The horde walks round it, or breaks it if the detour is long.
 [b]2[/b] Turret (30): shoots on its own at anything in its circle.
 [b]3[/b] Catapult (60): lobs a boulder into the thickest crowd in its big circle and sends bodies flying. Slow, and can't hit close (inner red ring).
-[b]4[/b] Sell: get scrap back (less if damaged).
+[b]4[/b] Floodlight (40): raiders in its glow keep getting frightened.
+[b]5[/b] Mine (15): hidden; blows up the first raider to step on it, and its friends.
+[b]6[/b] Repair: restore a damaged building (the price shows by the cursor).   [b]7[/b] Sell: scrap back.
 Left-click places. Watch the red line bend as you build: lead the horde past your turrets.
 [b]Enter[/b] starts the night.
 
@@ -1328,9 +1437,9 @@ func _refresh_ui() -> void:
 	if cm != null and cm.show_grid != day:
 		cm.show_grid = day
 		cm.queue_redraw()
-	for t: String in ["wall", "turret", "catapult", "sell", "start"]:
+	for t: String in ["wall", "turret", "catapult", "light", "mine", "repair", "sell", "start"]:
 		_buttons[t].visible = day
-	for t: String in ["wall", "turret", "catapult", "sell"]:
+	for t: String in ["wall", "turret", "catapult", "light", "mine", "repair", "sell"]:
 		_buttons[t].button_pressed = tool == t
 	_buttons["start"].text = "Start night %d" % night
 	_buttons["pause"].visible = phase == "night"
@@ -1352,8 +1461,8 @@ func _refresh_hud() -> void:
 	var help := ""
 	match phase:
 		"day":
-			help = "Left-click: %s   Right-click: move keeper   1-4: tools   Enter: night   WASD/wheel: camera" % (
-				"sell" if tool == "sell" else "build %s" % tool)
+			help = "Left-click: %s   Right-click: move keeper   1-7: tools   Enter: night   WASD/wheel: camera" % (
+				tool if tool in ["sell", "repair"] else "build %s" % tool)
 		"night":
 			help = "Left-click: shout (scares raiders)   Right-click: move keeper   Space: pause   F: fast"
 		_:
@@ -1401,6 +1510,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			if phase == "day":
 				if tool == "sell":
 					_sell(c)
+				elif tool == "repair":
+					_repair(c)
 				elif can_place(tool, c):
 					_place(tool, c)
 					_build_flow()
@@ -1429,6 +1540,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_3:
 			_set_tool("catapult")
 		KEY_4:
+			_set_tool("light")
+		KEY_5:
+			_set_tool("mine")
+		KEY_6:
+			_set_tool("repair")
+		KEY_7:
 			_set_tool("sell")
 		KEY_ENTER, KEY_KP_ENTER:
 			_start_night()

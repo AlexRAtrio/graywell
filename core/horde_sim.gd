@@ -238,6 +238,10 @@ var _intel_share := 0.0
 var messages: Array[String] = []
 ## Bodies to draw: [position, push direction, type, blast]. The game clears them.
 var deaths: Array = []
+## Sounds and shakes for the game: [name, position]. The game clears them.
+var events: Array = []
+## Per raider: seconds left of a white hit flash (the game counts it down).
+var flash := PackedFloat32Array()
 ## Set when a structure is built or removed: the map needs a redraw.
 var structures_changed := false
 
@@ -382,7 +386,7 @@ func _corpse(at: Vector2, push_dir: Vector2, t: int, blast: float = 1.0) -> void
 
 
 func _alloc() -> void:
-	for arr_name: String in ["pos", "prev", "courage", "bucket_of", "kind", "hp", "fleeing", "flee_t", "born", "stepped_at", "caution", "boss", "scout", "nerve", "fury", "pace"]:
+	for arr_name: String in ["pos", "prev", "courage", "bucket_of", "kind", "hp", "fleeing", "flee_t", "born", "stepped_at", "caution", "boss", "scout", "nerve", "fury", "pace", "flash"]:
 		var arr: Variant = get(arr_name)
 		arr.resize(CAPACITY)
 		set(arr_name, arr)
@@ -580,6 +584,7 @@ func _damage_structure(c: Vector2i, amount: float) -> void:
 	if float(st["hp"]) <= 0.0:
 		_splats.append({"p": Vector2(c), "t": 3.0})
 		messages.append("A %s was destroyed." % st["kind"])
+		events.append(["crash", Vector2(c)])
 		_remove_structure(c)
 
 
@@ -720,6 +725,7 @@ func _add_raider(at: Vector2) -> void:
 	boss[i] = 0
 	scout[i] = 0
 	fury[i] = 0.0
+	flash[i] = 0.0
 	# Nerve varies a lot between individuals: most are steady, some brittle,
 	# a few fearless.
 	nerve[i] = clampf(_rng.randfn(0.85, 0.35), 0.25, 1.7)
@@ -751,6 +757,7 @@ func _remove_raider(i: int) -> void:
 		nerve[i] = nerve[n]
 		fury[i] = fury[n]
 		pace[i] = pace[n]
+		flash[i] = flash[n]
 		flee_t[i] = flee_t[n]
 		born[i] = born[n]
 		stepped_at[i] = stepped_at[n]
@@ -935,9 +942,11 @@ func _shoot(s: Dictionary, delta: float, color: Color) -> void:
 	s["aim"] = (pos[i] - Vector2(s["pos"])).angle()
 	_add_danger(pos[i], DANGER_PER_SHOT, 1)
 	_tracers.append({"a": s["pos"], "b": pos[i], "t": 0.08, "color": color})
+	events.append(["mg" if s.get("mg", false) else "shot", Vector2(s["pos"])])
 	s["target"] = -1
 	s["best"] = 1e9
 	hp[i] -= 1
+	flash[i] = 0.12
 	var push_dir := (pos[i] - Vector2(s["pos"])).normalized()
 	if hp[i] == 0:
 		# The others work out roughly where that came from and how far it reaches.
@@ -1084,6 +1093,7 @@ func _impact(at: Vector2) -> void:
 
 ## Everything within r dies and is thrown outward; the crowd around panics.
 func _explode(at: Vector2, r: float, extra: float) -> void:
+	events.append(["boom", at])
 	_blasts.append({"p": at, "t": 0.0, "r": r})
 	# Where one strike landed, more may follow: mark the neighbourhood.
 	planner.add_threat_area(at, r + 3.0, THREAT_BLAST)
@@ -1123,6 +1133,7 @@ func _maybe_fury(at: Vector2, dead: int) -> void:
 				flee_t[i] = 0.0
 			took += 1
 	if took >= 10:
+		events.append(["roar", at])
 		messages.append("%d raiders are pressing on through the slaughter!" % took)
 
 

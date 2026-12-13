@@ -185,6 +185,22 @@ func add_danger(at: Vector2, amount: float, radius: int) -> void:
 				danger[grid.index_of(q)] += amount / (1.0 + dx * dx + dy * dy)
 
 
+## What the horde guesses rather than saw: a flat patch of danger with a
+## soft edge, e.g. the probable reach of a gun it can't see, or the
+## neighbourhood of a catapult strike.
+func add_threat_area(center: Vector2, radius: float, amount: float) -> void:
+	var r := ceili(radius)
+	var c := Vector2i(center.round())
+	for dy: int in range(-r, r + 1):
+		for dx: int in range(-r, r + 1):
+			var q := c + Vector2i(dx, dy)
+			if not grid.in_bounds(q):
+				continue
+			var d := Vector2(q).distance_to(center)
+			if d <= radius:
+				danger[grid.index_of(q)] += amount * clampf((radius - d) / 1.5, 0.0, 1.0)
+
+
 func clear_danger() -> void:
 	danger.fill(0.0)
 

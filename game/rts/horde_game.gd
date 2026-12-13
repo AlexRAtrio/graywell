@@ -308,6 +308,8 @@ func _update_darkness(delta: float) -> void:
 		_dark.add_light(Vector2(map.beacon) * TILE + half, 3.5 * TILE, 0.9)
 		_dark.add_light(Vector2(sim.keeper["pos"]) * TILE + half, 4.0 * TILE, 1.0)
 		for c: Vector2i in sim.lights:
+			if not sim.is_powered(c):
+				continue
 			_dark.add_light(Vector2(c) * TILE + half, float(Sim.BUILD["light"]["radius"]) * 1.25 * TILE, 1.0)
 		for t: Dictionary in sim.turrets:
 			_dark.add_light(Vector2(t["pos"]) * TILE + half, 1.4 * TILE, 0.6)
@@ -411,7 +413,7 @@ func _draw_fx() -> void:
 	for c: Vector2i in sim.lights:
 		var p := Vector2(c) * TILE + Vector2(8, 8)
 		var lr := float(Sim.BUILD["light"]["radius"]) * TILE
-		if sim.phase == "night":
+		if sim.phase == "night" and sim.is_powered(c):
 			var flick := 0.9 + 0.1 * sin(map.time * 13.0 + c.x)
 			_fx.draw_circle(p, lr, Color(1.0, 0.92, 0.6, 0.10 * flick))
 			_fx.draw_circle(p, lr * 0.6, Color(1.0, 0.92, 0.6, 0.08 * flick))
@@ -420,7 +422,38 @@ func _draw_fx() -> void:
 		_fx.draw_rect(Rect2(p - Vector2(6, 6), Vector2(12, 12)), INK)
 		_fx.draw_rect(Rect2(p - Vector2(4, 4), Vector2(8, 8)), Color("#6c7177"))
 		_fx.draw_circle(p, 3.5, INK)
-		_fx.draw_circle(p, 2.5, Color("#ffe9a0"))
+		_fx.draw_circle(p, 2.5, Color("#ffe9a0") if sim.is_powered(c) else Color("#3a3a3a"))
+	# Generators, unpowered marks, gunners.
+	for c: Vector2i in sim.structures:
+		var kind: String = sim.structures[c]["kind"]
+		var gp := Vector2(c) * TILE + Vector2(8, 8)
+		if kind == "generator":
+			_fx.draw_rect(Rect2(gp - Vector2(8, 7), Vector2(16, 14)), INK)
+			_fx.draw_rect(Rect2(gp - Vector2(6, 5), Vector2(12, 10)), Color("#6f7a52"))
+			var on := 0.5 + 0.5 * sin(map.time * 8.0 + c.y)
+			_fx.draw_colored_polygon(PackedVector2Array([gp + Vector2(1, -4), gp + Vector2(-3, 1), gp + Vector2(0, 1), gp + Vector2(-1, 4), gp + Vector2(3, -1), gp + Vector2(0, -1)]), Color(1.0, 0.85, 0.2, 0.6 + 0.4 * on))
+		if Sim.POWER_USE.has(kind) and not sim.is_powered(c):
+			_fx.draw_string(ThemeDB.fallback_font, gp + Vector2(-3, -9), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#ff5a3a"))
+		if sim.manned.has(c):
+			_fx.draw_circle(gp + Vector2(6, 6), 3.0, INK)
+			_fx.draw_circle(gp + Vector2(6, 6), 2.0, Color("#5aa0e0"))
+	# Caches and stranded survivors, by day and night.
+	for cache: Dictionary in sim.caches:
+		var cp := Vector2(cache["cell"]) * TILE + Vector2(8, 8)
+		_fx.draw_rect(Rect2(cp - Vector2(5, 4), Vector2(10, 8)), INK)
+		_fx.draw_rect(Rect2(cp - Vector2(4, 3), Vector2(8, 6)), Color("#b08850"))
+		_fx.draw_line(cp - Vector2(4, 0), cp + Vector2(4, 0), Color("#7a5a30"))
+		if sim.phase == "day":
+			_fx.draw_string(ThemeDB.fallback_font, cp + Vector2(7, -3), "%d" % int(cache["scrap"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("#ffe0a0"))
+	for c: Vector2i in sim.stranded:
+		var sp := Vector2(c) * TILE + Vector2(8, 8)
+		var wave := sin(map.time * 6.0) * 2.0
+		_fx.draw_circle(sp, 9.0 + wave, Color(0.35, 0.65, 0.95, 0.25))
+		_fx.draw_circle(sp + Vector2(0, 2), 4.0, INK)
+		_fx.draw_circle(sp + Vector2(0, 2), 3.0, Color("#5aa0e0"))
+		_fx.draw_circle(sp - Vector2(0, 3), 2.5, INK)
+		_fx.draw_circle(sp - Vector2(0, 3), 1.8, Color("#e2b08a"))
+		_fx.draw_line(sp + Vector2(3, 0), sp + Vector2(5, -6 + wave), INK, 1.5)
 	for c: Vector2i in sim.mines:
 		var p := Vector2(c) * TILE + Vector2(8, 8)
 		_fx.draw_circle(p, 3.0, INK)
@@ -520,6 +553,8 @@ func _draw_fx() -> void:
 					ok = sim.structures.has(_hover) or sim.mines.has(_hover)
 				"repair":
 					ok = sim.repair_cost(_hover) > 0 and sim.scrap >= sim.repair_cost(_hover)
+				"crew":
+					ok = sim.structures.has(_hover) and sim.structures[_hover]["kind"] in ["turret", "mg"] and (sim.manned.has(_hover) or sim.manned.size() < sim.crew)
 				_:
 					ok = sim.can_place(tool, _hover)
 			if tool == "repair" and sim.repair_cost(_hover) > 0:
@@ -569,6 +604,8 @@ func _build_ui() -> void:
 		["mine", "Mine %d" % Sim.BUILD["mine"]["cost"], _set_tool.bind("mine")],
 		["repair", "Repair", _set_tool.bind("repair")],
 		["sell", "Sell", _set_tool.bind("sell")],
+		["generator", "Gen %d" % Sim.BUILD["generator"]["cost"], _set_tool.bind("generator")],
+		["crew", "Crew", _set_tool.bind("crew")],
 		["start", "Start night", func() -> void: sim._start_night()],
 		["pause", "Pause", _toggle_pause],
 		["speed", "1x", _toggle_speed],
@@ -582,7 +619,7 @@ func _build_ui() -> void:
 		b.pressed.connect(spec[2])
 		bar.add_child(b)
 		_buttons[spec[0]] = b
-	for t: String in ["wall", "turret", "catapult", "mg", "light", "mine", "repair", "sell"]:
+	for t: String in ["wall", "turret", "catapult", "mg", "light", "mine", "repair", "sell", "generator", "crew"]:
 		_buttons[t].toggle_mode = true
 	_day_panel = _make_day_panel()
 	layer.add_child(_day_panel)
@@ -639,6 +676,9 @@ A rescue ship is coming, guided by your beacon. It lands after the eighth night.
 [b]5[/b] Floodlight (40): lights up the dark, and raiders in its glow keep getting frightened.
 [b]6[/b] Mine (15): hidden; blows up the first raider to step on it, and its friends.
 [b]7[/b] Repair: restore a damaged building (the price shows by the cursor).   [b]8[/b] Sell: scrap back.
+[b]9[/b] Generator (60): power. Floodlights and MG nests need 2 power each; the beacon gives 4. Unpowered ones (red !) do nothing.
+[b]0[/b] Crew: click a gun to man it with a rescued survivor (fires 60% faster; the gunner dies if the gun falls). Crew not on guns repair buildings at night.
+[b]Scavenging:[/b] each day, crates of scrap (brown) and stranded survivors (blue, waving) appear around the map. Walk the keeper over them (right-click). Each crate makes noise and draws more raiders that night.
 Left-click places; hold and drag to build a line. Watch the red line bend as you build: lead the horde past your turrets.
 [b]Enter[/b] starts the night.
 
@@ -700,7 +740,9 @@ func _refresh_day_panel() -> void:
 	if not _day_panel.visible:
 		return
 	var counts := sim.wave_counts()
-	var lines: Array[String] = ["Night %d: ~%d raiders" % [sim.night, Sim.WAVE_SIZE[sim.night - 1]]]
+	var extra := roundi(Sim.WAVE_SIZE[sim.night - 1] * Sim.NOISE_PER_CACHE * sim.noise)
+	var lines: Array[String] = ["Power %d/%d   Crew %d (%d on guns)" % [sim.power_use(), sim.power_supply(), sim.crew, sim.manned.size()]]
+	lines.append("Night %d: ~%d raiders%s" % [sim.night, Sim.WAVE_SIZE[sim.night - 1] + extra, (" (+%d from noise)" % extra) if extra > 0 else ""])
 	for j: int in range(counts.size()):
 		if counts[j] > 0:
 			lines.append("  %d %s" % [counts[j], Sim.TYPE_NAMES[j]])
@@ -780,9 +822,9 @@ func _refresh_ui() -> void:
 	if cm != null and cm.show_grid != day:
 		cm.show_grid = day
 		cm.queue_redraw()
-	for t: String in ["wall", "turret", "catapult", "mg", "light", "mine", "repair", "sell", "start"]:
+	for t: String in ["wall", "turret", "catapult", "mg", "light", "mine", "repair", "sell", "generator", "crew", "start"]:
 		_buttons[t].visible = day
-	for t: String in ["wall", "turret", "catapult", "mg", "light", "mine", "repair", "sell"]:
+	for t: String in ["wall", "turret", "catapult", "mg", "light", "mine", "repair", "sell", "generator", "crew"]:
 		_buttons[t].button_pressed = tool == t
 	_buttons["start"].text = "Start night %d" % sim.night
 	_buttons["pause"].visible = sim.phase == "night"
@@ -808,7 +850,7 @@ func _refresh_hud() -> void:
 	var help := ""
 	match sim.phase:
 		"day":
-			help = "Left-click: %s   Right-click: move keeper   1-8: tools   Enter: night   WASD/wheel: camera" % (
+			help = "Left-click: %s   Right-click: move keeper   1-0: tools   Enter: night   WASD/wheel: camera" % (
 				tool if tool in ["sell", "repair"] else "build %s" % tool)
 		"night":
 			var parts: Array[String] = []
@@ -850,6 +892,9 @@ func _apply_tool(c: Vector2i) -> void:
 			sim._sell(c)
 		"repair":
 			sim._repair(c)
+		"crew":
+			if not sim.toggle_crew(c) and sim.crew == 0:
+				_say("No crew yet: rescue survivors (blue, waving) by walking the keeper to them.")
 		_:
 			if sim.can_place(tool, c):
 				sim._place(tool, c)
@@ -933,6 +978,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			_set_tool("repair")
 		KEY_8:
 			_set_tool("sell")
+		KEY_9:
+			_set_tool("generator")
+		KEY_0:
+			_set_tool("crew")
 		KEY_ENTER, KEY_KP_ENTER:
 			sim._start_night()
 		KEY_SPACE:

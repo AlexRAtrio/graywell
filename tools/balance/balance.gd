@@ -8,7 +8,8 @@ extends SceneTree
 ##   none    builds nothing (the floor)
 ##   naive   turrets scattered round the beacon
 ##   funnel  a wall ring with one gap, mines in the gap, catapults and turrets behind it
-##   mixed   a looser ring of MG nests, catapults, floodlights and turrets, repaired each day
+##   mixed   a looser ring of MG nests, catapults, floodlights and turrets, with generators
+##           to power them, repaired each day
 
 const DT := 1.0 / 60.0
 const MAX_NIGHT_SECONDS := 600.0
@@ -106,4 +107,7 @@ func _build(bot: String, sim: HordeSim, rng: RandomNumberGenerator) -> void:
 					break
 				var a := rng.randf() * TAU
 				var d := rng.randf_range(3.0, 7.0)
-				_try(sim, order[_k % order.size()], b + Vector2i((Vector2.from_angle(a) * d).round()))
+				var what: String = order[_k % order.size()]
+				if (what == "mg" or what == "light") and sim.power_use() + 2 > sim.power_supply():
+					what = "generator"
+				_try(sim, what, b + Vector2i((Vector2.from_angle(a) * d).round()))

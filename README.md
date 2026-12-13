@@ -7,7 +7,8 @@ See [docs/design.md](docs/design.md) for the full design brief and milestones.
 ## Running
 
 - **Play:** open the folder in Godot 4.7 (a copy lives in `tools/godot/`, not versioned) and press F5, or run `tools/godot/Godot_v4.7.2-stable_win64.exe --path .`
-- **Tests:** `./run_tests.ps1` on Windows, `GODOT=/path/to/godot ./run_tests.sh` elsewhere. CI runs them on every PR.
+- **Play (Windows):** `powershell -ExecutionPolicy Bypass -File .\play.ps1`
+- **Tests:** `powershell -ExecutionPolicy Bypass -File .\run_tests.ps1` on Windows (short summary; add `-Full` for the whole log, saved to `reports/last_run.log` either way), `GODOT=/path/to/godot ./run_tests.sh` elsewhere. CI runs them on every PR.
 
 ## Layout
 

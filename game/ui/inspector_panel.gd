@@ -3,7 +3,7 @@ extends Control
 ## Shows the selected raider: meter and band, mood, and its last decision as a
 ## table of candidates with Δ, S′ and distance from T, plus the reason.
 
-const PANEL_COLOR := Color("#1b2013")
+const PANEL_COLOR := Color(0.07, 0.09, 0.07, 0.92)
 const LINE_COLOR := Color("#3b4329")
 const INK := Color("#efe8d2")
 const DIM := Color("#b4ae98")
@@ -62,7 +62,7 @@ func show_raider(r: RaiderState) -> void:
 		return
 	var mood := _mood(r)
 	_title.text = r.display_name()
-	_title.add_theme_color_override("font_color", BoardView.RAIDER_COLORS.get(r.type, INK))
+	_title.add_theme_color_override("font_color", Palette.raider(r.type))
 	_sub.text = "HP %d/%d  Ammo %d/%d  T %s ±%s  %s" % [r.hp, r.max_hp, r.ammo, r.max_ammo,
 		_sg(r.target), _n(r.epsilon), mood]
 	_body.text = _decision_text(r)
@@ -84,7 +84,7 @@ func _draw() -> void:
 	var band_to: float = to_x.call(r.target + r.epsilon)
 	draw_rect(Rect2(band_from, top, maxf(1.0, band_to - band_from), METER_HEIGHT), Color(0.53, 0.85, 0.44, 0.35))
 	draw_rect(Rect2(to_x.call(0.0), top - 2, 1, METER_HEIGHT + 4), Color(1, 1, 1, 0.3))
-	draw_rect(Rect2(to_x.call(r.stance) - 2, top - 3, 4, METER_HEIGHT + 6), BoardView.mood_color(r))
+	draw_rect(Rect2(to_x.call(r.stance) - 2, top - 3, 4, METER_HEIGHT + 6), Palette.mood(r))
 	draw_rect(Rect2(left, top, width, METER_HEIGHT), LINE_COLOR, false, 1.0)
 	var font := ThemeDB.fallback_font
 	var y := top + METER_HEIGHT + 11

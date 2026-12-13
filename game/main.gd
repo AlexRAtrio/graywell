@@ -5,8 +5,9 @@ extends Node2D
 const RELOAD_POLL_SECONDS := 1.0
 ## Real time per simulated tick while a turn plays out.
 const TICK_SECONDS := 0.05
-const BOARD_ORIGIN := Vector2(8, 22)
-const PANEL_RECT := Rect2(394, 22, 238, 330)
+const PANEL_RECT := Rect2(396, 24, 238, 262)
+const ZOOM_LEVELS: Array[float] = [0.75, 1.0, 1.5, 2.0, 3.0]
+const PAN_SPEED := 260.0
 const INK := Color("#efe8d2")
 const DIM := Color("#b4ae98")
 const ACCENT := Color("#ff7a2f")
@@ -21,7 +22,11 @@ var _config_stamp: int = 0
 var _tick_timer: float = 0.0
 var _log: Array[String] = []
 
-var _board: BoardView
+var _board: IsoView
+var _camera: Camera2D
+var _level: Level
+var _zoom_index: int = 1
+var _dragging: bool = false
 var _hud: Label
 var _message: Label
 var _log_label: Label
@@ -30,7 +35,7 @@ var _buttons: Dictionary = {}
 
 
 func _ready() -> void:
-	RenderingServer.set_default_clear_color(Color("#11150b"))
+	RenderingServer.set_default_clear_color(Palette.BACKGROUND)
 	config = GameConfig.load_files()
 	_config_stamp = _config_modified_time()
 	_report_config_errors()
@@ -44,10 +49,15 @@ func _ready() -> void:
 # --- Game flow -------------------------------------------------------------------
 
 func _new_game() -> void:
-	state = GameState.create(config, int(Time.get_unix_time_from_system() * 1000.0) % 1000000007)
+	var map: Dictionary = config.balance.get("map", {})
+	_level = Level.load_file(str(map.get("level", Level.DEFAULT_PATH)))
+	for problem: String in _level.errors:
+		push_error("Level: " + problem)
+	state = GameState.create(config, int(Time.get_unix_time_from_system() * 1000.0) % 1000000007, _level)
 	selected_id = -1
 	_log.clear()
-	_board.set_state(state)
+	_board.set_state(state, _level)
+	_center_camera_on(_board.cell_center(state.keeper_cell))
 	_add_log("Place %d sandbags near the beacon, then start wave 1." % state.sandbags_left)
 	_refresh()
 
@@ -61,6 +71,7 @@ func _command(command: Dictionary) -> void:
 
 
 func _process(delta: float) -> void:
+	_pan_with_keys(delta)
 	if state == null or state.phase != GameState.PHASE_NIGHT or state.turn_ticks_left <= 0:
 		_board.tick_fraction = 0.0
 		return
@@ -112,9 +123,9 @@ func _handle_events(events: Array[Dictionary]) -> void:
 				var d := roundi(float(e["delta"]))
 				if d != 0:
 					_board.add_float_text(e["cell"], ("+%d" % d) if d > 0 else str(d),
-						BoardView.MOOD_RESTLESS if d > 0 else BoardView.MOOD_SHAKEN)
+						Palette.MOOD_RESTLESS if d > 0 else Palette.MOOD_SHAKEN)
 			"panic":
-				_board.add_float_text(e["cell"], "!", BoardView.MOOD_PANIC)
+				_board.add_float_text(e["cell"], "!", Palette.MOOD_PANIC)
 				var r := state.raider_by_id(int(e["id"]))
 				if r:
 					_add_log("%s panics!" % r.display_name())
@@ -123,7 +134,7 @@ func _handle_events(events: Array[Dictionary]) -> void:
 				if r:
 					_add_log("%s pulls itself together." % r.display_name())
 			"sabotage":
-				_board.add_float_text(state.beacon_cell, "-1", BoardView.MOOD_PANIC)
+				_board.add_float_text(state.beacon_cell, "-1", Palette.MOOD_PANIC)
 				var r := state.raider_by_id(int(e["id"]))
 				_add_log("%s sabotages the beacon." % (r.display_name() if r else "A raider"))
 			"sandbags":
@@ -140,8 +151,8 @@ func _handle_events(events: Array[Dictionary]) -> void:
 
 func _add_log(text: String) -> void:
 	_log.push_front(text)
-	if _log.size() > 5:
-		_log.resize(5)
+	if _log.size() > 4:
+		_log.resize(4)
 
 
 # --- Input -----------------------------------------------------------------------
@@ -206,6 +217,57 @@ func _cycle_selection() -> void:
 	_refresh()
 
 
+# --- Camera ----------------------------------------------------------------------
+
+func _center_camera_on(point: Vector2) -> void:
+	_camera.position = point
+	_clamp_camera()
+
+
+func _clamp_camera() -> void:
+	var rect := _board.map_rect()
+	if rect.size == Vector2.ZERO:
+		return
+	_camera.position = _camera.position.clamp(rect.position, rect.end)
+
+
+func _pan_with_keys(delta: float) -> void:
+	var dir := Vector2.ZERO
+	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+		dir.x -= 1
+	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+		dir.x += 1
+	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+		dir.y -= 1
+	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+		dir.y += 1
+	if dir != Vector2.ZERO:
+		_camera.position += dir.normalized() * PAN_SPEED * delta / _camera.zoom.x
+		_clamp_camera()
+
+
+func _set_zoom(index: int) -> void:
+	_zoom_index = clampi(index, 0, ZOOM_LEVELS.size() - 1)
+	_camera.zoom = Vector2.ONE * ZOOM_LEVELS[_zoom_index]
+	_clamp_camera()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	var button := event as InputEventMouseButton
+	if button != null:
+		if button.pressed and button.button_index == MOUSE_BUTTON_WHEEL_UP:
+			_set_zoom(_zoom_index + 1)
+		elif button.pressed and button.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			_set_zoom(_zoom_index - 1)
+		elif button.button_index == MOUSE_BUTTON_RIGHT or button.button_index == MOUSE_BUTTON_MIDDLE:
+			_dragging = button.pressed
+		return
+	var motion := event as InputEventMouseMotion
+	if motion != null and _dragging:
+		_camera.position -= motion.relative / _camera.zoom.x
+		_clamp_camera()
+
+
 func _unhandled_key_input(event: InputEvent) -> void:
 	var key := event as InputEventKey
 	if key == null or not key.pressed or key.echo:
@@ -215,7 +277,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_fire()
 		KEY_R:
 			_reload()
-		KEY_SPACE, KEY_W:
+		KEY_SPACE:
 			_wait()
 		KEY_ENTER, KEY_KP_ENTER:
 			_start_night()
@@ -225,6 +287,12 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_cycle_selection()
 		KEY_N:
 			_new_game()
+		KEY_C:
+			_center_camera_on(_board.cell_center(state.keeper_cell))
+		KEY_EQUAL, KEY_KP_ADD:
+			_set_zoom(_zoom_index + 1)
+		KEY_MINUS, KEY_KP_SUBTRACT:
+			_set_zoom(_zoom_index - 1)
 		_:
 			return
 	get_viewport().set_input_as_handled()
@@ -233,19 +301,36 @@ func _unhandled_key_input(event: InputEvent) -> void:
 # --- UI --------------------------------------------------------------------------
 
 func _build_ui() -> void:
-	_board = BoardView.new()
-	_board.position = BOARD_ORIGIN
+	_board = IsoView.new()
 	_board.cell_clicked.connect(_on_cell_clicked)
 	_board.cell_hovered.connect(_on_cell_hovered)
 	add_child(_board)
+	_camera = Camera2D.new()
+	_camera.zoom = Vector2.ONE * ZOOM_LEVELS[_zoom_index]
+	add_child(_camera)
+	_camera.make_current()
 
+	var layer := CanvasLayer.new()
+	add_child(layer)
 	var ui := Control.new()
 	ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui.size = get_viewport_rect().size
+	layer.add_child(ui)
+	var top_strip := ColorRect.new()
+	top_strip.color = Color(0, 0, 0, 0.55)
+	top_strip.position = Vector2.ZERO
+	top_strip.size = Vector2(640, 20)
+	top_strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(top_strip)
+	var bottom_strip := ColorRect.new()
+	bottom_strip.color = Color(0, 0, 0, 0.55)
+	bottom_strip.position = Vector2(0, 298)
+	bottom_strip.size = Vector2(640, 62)
+	bottom_strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(bottom_strip)
 	var theme := Theme.new()
 	theme.default_font_size = 11
 	ui.theme = theme
-	add_child(ui)
 
 	_hud = Label.new()
 	_hud.position = Vector2(8, 3)
@@ -260,7 +345,7 @@ func _build_ui() -> void:
 	for spec: Array in [
 		["fire", "Fire", _fire], ["reload", "Reload", _reload], ["wait", "Wait", _wait],
 		["start", "Start wave", _start_night], ["ai", "AI view", _toggle_ai_view],
-		["new", "New map", _new_game],
+		["new", "Restart", _new_game],
 	]:
 		var button := Button.new()
 		button.text = spec[1]
@@ -274,20 +359,20 @@ func _build_ui() -> void:
 
 	_message = Label.new()
 	_message.position = Vector2(8, 330)
-	_message.size = Vector2(380, 24)
+	_message.size = Vector2(384, 28)
 	_message.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_message.add_theme_font_size_override("font_size", 10)
+	_message.add_theme_font_size_override("font_size", 9)
 	_message.add_theme_color_override("font_color", DIM)
 	ui.add_child(_message)
 
 	_inspector = InspectorPanel.new()
 	_inspector.position = PANEL_RECT.position
-	_inspector.size = Vector2(PANEL_RECT.size.x, 262)
+	_inspector.size = PANEL_RECT.size
 	ui.add_child(_inspector)
 
 	_log_label = Label.new()
-	_log_label.position = PANEL_RECT.position + Vector2(4, 266)
-	_log_label.size = Vector2(PANEL_RECT.size.x - 8, PANEL_RECT.size.y - 266)
+	_log_label.position = Vector2(396, 300)
+	_log_label.size = Vector2(238, 58)
 	_log_label.autowrap_mode = TextServer.AUTOWRAP_WORD
 	_log_label.clip_text = true
 	_log_label.add_theme_font_size_override("font_size", 9)
@@ -319,7 +404,7 @@ func _refresh() -> void:
 	_buttons["wait"].disabled = not state.keeper_can_act()
 	_buttons["start"].visible = state.phase == GameState.PHASE_BUILD
 	_buttons["start"].text = "Start wave %d" % state.wave
-	_buttons["new"].text = "New game" if state.phase == GameState.PHASE_OVER else "New map"
+	_buttons["new"].text = "New game" if state.phase == GameState.PHASE_OVER else "Restart"
 	_buttons["ai"].button_pressed = ai_view
 
 	var highlight := {}
@@ -335,6 +420,7 @@ func _refresh() -> void:
 	_board.ai_view = ai_view
 	_board.queue_redraw()
 
+	_inspector.visible = selected != null
 	_inspector.show_raider(selected)
 	_log_label.text = "\n".join(_log)
 	_refresh_message()
@@ -344,7 +430,7 @@ func _refresh_message() -> void:
 	var text := ""
 	match state.phase:
 		GameState.PHASE_BUILD:
-			text = ("Click open ground near the beacon to place sandbags (%d left)." % state.sandbags_left
+			text = ("Click lit ground near the beacon to place sandbags (%d left)." % state.sandbags_left
 				if state.sandbags_left > 0 else "Ready. Start the wave when you are (Enter).")
 		GameState.PHASE_NIGHT:
 			if not state.keeper_can_act():
@@ -352,7 +438,7 @@ func _refresh_message() -> void:
 			else:
 				var selected := state.raider_by_id(selected_id)
 				if selected == null:
-					text = "Your turn: click a lit hex to move, or a raider to inspect and target it. Space waits, R reloads."
+					text = "Your turn: click a lit tile to move, or a raider to inspect and target it. Space waits, R reloads. WASD / right-drag pans, wheel zooms."
 				elif sim.keeper_can_shoot(state, selected):
 					text = "Click the selected raider again, or press F, to shoot."
 				else:
@@ -361,7 +447,7 @@ func _refresh_message() -> void:
 			text = (_log[0] if not _log.is_empty() else "") + "  Press N for a new game."
 	var hovered := _board.hovered
 	if hovered != TileGrid.NO_CELL:
-		text = "[%d,%d] %s   " % [hovered.x, hovered.y, _terrain_name(state.grid.get_terrain(hovered))] + text
+		text = "%s   " % _terrain_name(state.grid.get_terrain(hovered)) + text
 	_message.text = text
 
 

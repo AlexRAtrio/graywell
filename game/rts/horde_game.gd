@@ -78,7 +78,7 @@ func _ready() -> void:
 	add_child(_sfx)
 	_build_ui()
 	_new_game()
-	_show_overlay("[font_size=22][b]GRAYWELL[/b][/font_size]\n\nA rescue ship is coming for the last keeper of Relay Beacon 7.\nHold the beacon for 8 nights against the horde.\n\n[color=#ffd23a]Click to begin[/color]   (H: how to play)")
+	_show_overlay("[font_size=22][b]GRAYWELL[/b][/font_size]\n\nA rescue ship is coming for the last keeper of Relay Beacon 7.\nIts signal has woken something in the hills.\nHold the beacon for 8 nights against the swarm.\n\n[color=#ffd23a]Click to begin[/color]   (H: how to play)")
 
 
 func _new_game() -> void:
@@ -124,7 +124,7 @@ func _setup_multimesh() -> void:
 	var shader := Shader.new()
 	shader.code = """
 shader_type canvas_item;
-// Atlas of 6 x 4 cells: column = frame, row = raider type. Custom data:
+// Atlas of 6 x 4 cells: column = frame, row = alien type. Custom data:
 // x = column, y = row, z = 1 to flip horizontally.
 void vertex() {
 	vec2 uv = UV;
@@ -293,7 +293,7 @@ func _drain_sim() -> void:
 		if sim.phase == "won" or sim.phase == "lost":
 			_show_overlay(("[font_size=20][b]THE SHIP HAS LANDED[/b][/font_size]\n\nYou held the beacon for all %d nights." % Sim.NIGHTS) if sim.phase == "won"
 				else ("[font_size=20][b]THE BEACON WENT DARK[/b][/font_size]\n\nThe horde broke through on night %d." % sim.night))
-			_overlay_text.text += "\n\nRaiders killed: %d\nRaiders who fled: %d\n\n[color=#ffd23a]Click for a new game[/color]" % [sim.kills, sim.routs]
+			_overlay_text.text += "\n\nAliens killed: %d\nAliens who fled: %d\n\n[color=#ffd23a]Click for a new game[/color]" % [sim.kills, sim.routs]
 		_refresh_ui()
 
 
@@ -385,8 +385,8 @@ func _draw_fx() -> void:
 	for f: Dictionary in sim._splats:
 		var p: Vector2 = f["p"] * TILE + Vector2(8, 10)
 		var al := clampf(float(f["t"]) / 2.0, 0.0, 0.75)
-		_fx.draw_circle(p, 2.5, Color(0.42, 0.06, 0.05, al))
-		_fx.draw_circle(p + Vector2(2, 1), 1.5, Color(0.42, 0.06, 0.05, al))
+		_fx.draw_circle(p, 2.5, Color(0.32, 0.46, 0.1, al))
+		_fx.draw_circle(p + Vector2(2, 1), 1.5, Color(0.32, 0.46, 0.1, al))
 	for s: Dictionary in sim.turrets:
 		var p: Vector2 = s["pos"] * TILE + Vector2(8, 8)
 		if sim.phase == "day":
@@ -665,7 +665,7 @@ func _build_ui() -> void:
 
 
 const HELP_TEXT := """[b]HOLD THE BEACON FOR 8 NIGHTS[/b]
-A rescue ship is coming, guided by your beacon. It lands after the eighth night. The horde sends [color=#e8e08a]scouts[/color] (pale yellow) ahead to find your defences, and works out roughly where your guns must be from where its raiders die. Each spawn point's warband has its own temper (shown by day: bloodthirsty, steady or wary), and raiders walk at different paces. Reckless raiders go out of their way to wreck guns and lights they pass. Sometimes a slaughter makes the raiders around it [color=#e07a6a]furious[/color] (red flush) instead of afraid: they stop fearing and push through that same spot for a while. Raiders who get away (routed, or scouts back home) tell the horde what they saw: the more survivors, the more it knows next night (red on the map by day). Old knowledge fades, so moving your guns fools it. By day the panel at the top right shows who's coming tonight (the horde changes its makeup to answer your defences, more so when many survivors got back) and sells upgrades. On nights 4 and 8 a [color=#d47a6a]warlord[/color] comes: he never panics and rallies raiders round him (red circle). Kill him and the horde breaks. Each night a horde walks in from the map edges and heads for the beacon (centre). Every raider that touches it takes 1 HP. At 0 you lose.
+A rescue ship is coming, guided by your beacon. It lands after the eighth night. Until then an alien swarm comes every night, drawn by the beacon's signal. The swarm sends [color=#e8e08a]scouts[/color] (pale yellow) ahead to find your defences, and works out roughly where your guns must be from where its aliens die. Each spawn point's warband has its own temper (shown by day: bloodthirsty, steady or wary), and aliens walk at different paces. Reckless aliens go out of their way to wreck guns and lights they pass. Sometimes a slaughter makes the aliens around it [color=#e07a6a]furious[/color] (red flush) instead of afraid: they stop fearing and push through that same spot for a while. Aliens who get away (routed, or scouts back home) tell the horde what they saw: the more survivors, the more it knows next night (red on the map by day). Old knowledge fades, so moving your guns fools it. By day the panel at the top right shows who's coming tonight (the horde changes its makeup to answer your defences, more so when many survivors got back) and sells upgrades. On nights 4 and 8 a [color=#d47a6a]overlord[/color] comes: it never panics and rallies aliens round him (red circle). Kill it and the horde breaks. Each night a horde walks in from the map edges and heads for the beacon (centre). Every alien that touches it takes 1 HP. At 0 you lose.
 
 [b]DAY[/b]  (time is stopped, take your time)
 [color=#ff9a80]Red markers[/color] = where tonight's horde comes from. [color=#ff9a80]Red line[/color] = the route it will walk.
@@ -673,22 +673,22 @@ A rescue ship is coming, guided by your beacon. It lands after the eighth night.
 [b]2[/b] Turret (30): shoots on its own at anything in its circle.
 [b]3[/b] Catapult (60): lobs a boulder into the thickest crowd in its big circle and sends bodies flying. Slow, and can't hit close (inner red ring).
 [b]4[/b] MG nest (70): a hail of fire at short range. Deadly on a packed lane, wasted in the open.
-[b]5[/b] Floodlight (40): lights up the dark, and raiders in its glow keep getting frightened.
-[b]6[/b] Mine (15): hidden; blows up the first raider to step on it, and its friends.
+[b]5[/b] Floodlight (40): lights up the dark, and aliens in its glow keep getting frightened.
+[b]6[/b] Mine (15): hidden; blows up the first alien to step on it, and its friends.
 [b]7[/b] Repair: restore a damaged building (the price shows by the cursor).   [b]8[/b] Sell: scrap back.
 [b]9[/b] Generator (60): power. Floodlights and MG nests need 2 power each; the beacon gives 4. Unpowered ones (red !) do nothing.
 [b]0[/b] Crew: click a gun to man it with a rescued survivor (fires 60% faster; the gunner dies if the gun falls). Crew not on guns repair buildings at night.
-[b]Scavenging:[/b] each day, crates of scrap (brown) and stranded survivors (blue, waving) appear around the map. Walk the keeper over them (right-click). Each crate makes noise and draws more raiders that night.
+[b]Scavenging:[/b] each day, crates of scrap (brown) and stranded survivors (blue, waving) appear around the map. Walk the keeper over them (right-click). Each crate makes noise and draws more aliens that night.
 Left-click places; hold and drag to build a line. Watch the red line bend as you build: lead the horde past your turrets.
 [b]Enter[/b] starts the night.
 
-[b]RAIDERS[/b]  [color=#c9b38a]grunt[/color] (the crowd)  [color=#d47a6a]brute[/color] (tough, smashes walls)  [color=#9fb27f]sniper[/color] (shoots your turrets from 5 tiles)  [color=#aab0bb]officer[/color] (calms the raiders round him: kill him first)  [color=#e39a52]sapper[/color] (from night 2: runs at a wall and blows it up)
+[b]RAIDERS[/b]  [color=#c9b38a]grunt[/color] (the crowd)  [color=#d47a6a]brute[/color] (tough, smashes walls)  [color=#9fb27f]sniper[/color] (shoots your turrets from 5 tiles)  [color=#aab0bb]officer[/color] (calms the aliens round him: kill it first)  [color=#e39a52]sapper[/color] (from night 2: runs at a wall and blows it up)
 
 [b]NIGHT[/b]
-Turrets and your keeper (blue) fire on their own. Kills pay scrap and frighten nearby raiders; frightened ones turn pale, run for the edge and leave.
-Every raider has a personality from reckless to careful. Where they die and get shot, the ground turns [color=#ff9a80]red[/color] (danger): careful raiders reroute round it, reckless ones charge on.
-Your keeper can be hurt by raiders who reach them; at 0 they go down and get back up at the beacon after 8 s.
-Abilities: [b]1[/b] Flare (lights an area and scares everyone in it)  [b]2[/b] Charge (dash, bowling raiders over)  [b]3[/b] Fix (repairs buildings round the keeper).
+Turrets and your keeper (blue) fire on their own. Kills pay scrap and frighten nearby aliens; frightened ones turn pale, run for the edge and leave.
+Every alien has a personality from reckless to careful. Where they die and get shot, the ground turns [color=#ff9a80]red[/color] (danger): careful aliens reroute round it, reckless ones charge on.
+Your keeper can be hurt by aliens who reach them; at 0 they go down and get back up at the beacon after 8 s.
+Abilities: [b]1[/b] Flare (lights an area and scares everyone in it)  [b]2[/b] Charge (dash, bowling aliens over)  [b]3[/b] Fix (repairs buildings round the keeper).
 [b]Left-click[/b]: use the selected ability
 [b]Right-click[/b]: move the keeper    [b]Space[/b]: pause    [b]F[/b]: fast
 
@@ -742,12 +742,12 @@ func _refresh_day_panel() -> void:
 	var counts := sim.wave_counts()
 	var extra := roundi(Sim.WAVE_SIZE[sim.night - 1] * Sim.NOISE_PER_CACHE * sim.noise)
 	var lines: Array[String] = ["Power %d/%d   Crew %d (%d on guns)" % [sim.power_use(), sim.power_supply(), sim.crew, sim.manned.size()]]
-	lines.append("Night %d: ~%d raiders%s" % [sim.night, Sim.WAVE_SIZE[sim.night - 1] + extra, (" (+%d from noise)" % extra) if extra > 0 else ""])
+	lines.append("Night %d: ~%d aliens%s" % [sim.night, Sim.WAVE_SIZE[sim.night - 1] + extra, (" (+%d from noise)" % extra) if extra > 0 else ""])
 	for j: int in range(counts.size()):
 		if counts[j] > 0:
 			lines.append("  %d %s" % [counts[j], Sim.TYPE_NAMES[j]])
 	if sim.night in Sim.BOSS_NIGHTS:
-		lines.append("  and the WARLORD")
+		lines.append("  and the OVERLORD")
 	if sim.wave_reason != "":
 		lines.append(sim.wave_reason)
 	_preview.text = "\n".join(lines)
@@ -841,7 +841,7 @@ func _refresh_hud() -> void:
 		var scared := 0
 		for f: int in sim.fear:
 			scared += f
-		t += "   Raiders %d (+%d)   Panic %d   Kills %d" % [sim.n, sim.to_spawn, scared, sim.kills]
+		t += "   Aliens %d (+%d)   Panic %d   Kills %d" % [sim.n, sim.to_spawn, scared, sim.kills]
 		t += "   Keeper %s" % ("DOWN %ds" % ceili(sim.keeper_down) if sim.keeper_down > 0.0 else "%d/%d" % [ceili(sim.keeper_hp), int(Sim.KEEPER_HP)])
 	t += "   %d FPS" % Engine.get_frames_per_second()
 	_hud.text = t

@@ -1,24 +1,28 @@
 class_name PawnAtlas
-## Builds the raider sprite atlas in code: colony-sim style pawns seen from
-## above-front, a big round head over a rounded body, one dark outline round
-## the whole figure and a soft shadow, no legs. 6 columns (walk 0-3, panic
-## 4-5) by 5 rows (grunt, brute, sniper, officer, sapper), CELL_W x CELL_H pixels each.
+## Builds the alien sprite atlas in code, in the same flat style as the map:
+## seen from above-front, one dark outline round the whole figure and a soft
+## shadow. 6 columns (walk 0-3, panic 4-5) by 5 rows, CELL_W x CELL_H pixels:
+##   drone     the swarm: a hunched grey-green bug with a bulb head, big black eyes and feelers
+##   crusher   huge, purple, armoured, with two claws; breaks walls
+##   spitter   thin, with a long neck and a glowing acid sac; shoots buildings
+##   overseer  tall, a magenta crest; steadies the swarm around it
+##   bloater   swollen orange belly that glows; bursts against walls
 
 const CELL_W := 14
 const CELL_H := 16
 const OUTLINE := Color("#1d1a17")
 const SHADOW := Color(0, 0, 0, 0.25)
-
-# Per type: body colour, trim, body half-size, skin, hat (transparent for none).
-const TYPES := [
-	{"body": Color("#8a7756"), "trim": Color("#6b5b40"), "bs": Vector2(3.6, 3.0), "skin": Color("#e2b08a"), "hat": Color(0, 0, 0, 0)},
-	{"body": Color("#9a4033"), "trim": Color("#6f2b22"), "bs": Vector2(4.8, 3.6), "skin": Color("#c99271"), "hat": Color(0, 0, 0, 0)},
-	{"body": Color("#5d7044"), "trim": Color("#45532f"), "bs": Vector2(3.4, 3.0), "skin": Color("#e6bb96"), "hat": Color("#45532f")},
-	{"body": Color("#3a3d45"), "trim": Color("#c0402f"), "bs": Vector2(3.9, 3.2), "skin": Color("#d8a47e"), "hat": Color("#25272d")},
-	# Sapper: orange vest with a dark stripe, carries a charge.
-	{"body": Color("#d0782c"), "trim": Color("#2b2b2b"), "bs": Vector2(3.7, 3.1), "skin": Color("#dcab86"), "hat": Color("#7a7f86")},
-]
+const EYE := Color("#101418")
 const ROWS := 5
+
+# Per type: carapace, belly/trim, body half-size, head half-size, accent.
+const TYPES := [
+	{"body": Color("#7f8f6a"), "trim": Color("#5f6e4c"), "bs": Vector2(3.4, 2.8), "hs": Vector2(3.0, 3.4), "accent": Color("#b8c98f")},
+	{"body": Color("#6c4a86"), "trim": Color("#4a3160"), "bs": Vector2(4.3, 3.6), "hs": Vector2(2.6, 2.4), "accent": Color("#a07cc0")},
+	{"body": Color("#6f7d58"), "trim": Color("#4f5a3c"), "bs": Vector2(2.8, 2.6), "hs": Vector2(2.4, 2.6), "accent": Color("#d8e03a")},
+	{"body": Color("#4d5560"), "trim": Color("#363c45"), "bs": Vector2(3.6, 3.0), "hs": Vector2(2.8, 3.6), "accent": Color("#e0409a")},
+	{"body": Color("#8a6a4a"), "trim": Color("#6a4e34"), "bs": Vector2(4.2, 3.6), "hs": Vector2(2.4, 2.4), "accent": Color("#ff9a2a")},
+]
 
 
 static func build() -> ImageTexture:
@@ -26,67 +30,89 @@ static func build() -> ImageTexture:
 	img.fill(Color(0, 0, 0, 0))
 	for row: int in range(ROWS):
 		for col: int in range(6):
-			var cell := _pawn(TYPES[row], col)
+			var cell := _alien(row, TYPES[row], col)
 			img.blit_rect(cell, Rect2i(0, 0, CELL_W, CELL_H), Vector2i(col * CELL_W, row * CELL_H))
 	return ImageTexture.create_from_image(img)
 
 
-static func _pawn(t: Dictionary, frame: int) -> Image:
+static func _alien(kind: int, t: Dictionary, frame: int) -> Image:
 	var img := Image.create(CELL_W, CELL_H, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
 	var panic := frame >= 4
 	var bob := 0.0 if frame % 2 == 0 else -1.0
-	var sway: float = 0.0 if panic else [0.0, 0.6, 0.0, -0.6][frame]
+	var step: float = 0.0 if panic else [0.0, 1.0, 0.0, -1.0][frame]
 	var bs: Vector2 = t["bs"]
+	var hs: Vector2 = t["hs"]
 	var body: Color = t["body"]
-	var skin: Color = t["skin"]
+	var trim: Color = t["trim"]
+	var accent: Color = t["accent"]
 	if panic:
 		body = body.lerp(Color.WHITE, 0.3)
 	var cx := CELL_W / 2.0
-	var body_c := Vector2(cx + sway, CELL_H - 3.0 - bs.y + bob)
-	var head_r := 3.4
-	var head_c := Vector2(cx + sway * 0.4, body_c.y - bs.y - head_r + 1.6)
-	# Figure, back to front: hands, body, trim, head, hat.
-	var hands: Array[Vector2] = []
-	if panic:
-		var up := 1.0 if frame == 4 else 0.0
-		hands = [Vector2(cx - head_r - 1.6, head_c.y - 1.0 - up), Vector2(cx + head_r + 1.6, head_c.y - 1.0 - up)]
-	else:
-		hands = [Vector2(body_c.x - bs.x - 0.4, body_c.y + 0.6 + sway), Vector2(body_c.x + bs.x + 0.4, body_c.y + 0.6 - sway)]
-	for h: Vector2 in hands:
-		_disc(img, h, Vector2(1.3, 1.3), skin)
+	var body_c := Vector2(cx, CELL_H - 3.2 - bs.y + bob)
+	var neck := 2.4 if kind == 2 else 0.0
+	var head_c := Vector2(cx, body_c.y - bs.y - hs.y + 2.2 - neck)
+	# Legs: three short pairs, alternating with the walk; flailing in panic.
+	for k: int in range(3):
+		var lx := body_c.x - bs.x + 0.6 + k * (bs.x - 0.6)
+		var off := step if k % 2 == 0 else -step
+		if panic:
+			off = 1.5 if (k + frame) % 2 == 0 else -1.5
+		_disc(img, Vector2(lx + off * 0.5, CELL_H - 2.6), Vector2(0.8, 1.2), trim.darkened(0.2))
+	if kind == 1:
+		# Crusher claws, held out front.
+		for sgn: float in [-1.0, 1.0]:
+			_disc(img, Vector2(cx + sgn * (bs.x + 0.6), body_c.y - 1.0 + (0.0 if not panic else -2.0)), Vector2(1.7, 1.5), accent)
+	if kind == 2:
+		_disc(img, Vector2(cx, body_c.y - bs.y), Vector2(0.9, neck + 1.0), body)   # the neck
 	_disc(img, body_c, bs, body)
+	# Carapace plates: a darker band across the back.
 	for x: int in range(CELL_W):
-		var y := int(body_c.y + bs.y - 1.5)
-		if img.get_pixel(x, y).a > 0.0 and absf(x + 0.5 - body_c.x) < bs.x:
-			img.set_pixel(x, y, t["trim"])
-	_disc(img, head_c, Vector2(head_r, head_r), skin)
-	var hat: Color = t["hat"]
-	if hat.a > 0.0:
-		for y: int in range(CELL_H):
-			for x: int in range(CELL_W):
-				var d := Vector2(x + 0.5, y + 0.5) - head_c
-				if d.length() <= head_r and d.y < -0.6:
-					img.set_pixel(x, y, hat)
-	# A dark line where the head meets the body, so the two read apart.
-	for x: int in range(CELL_W):
-		var d := Vector2(x + 0.5, 0) - Vector2(head_c.x, 0)
-		var y := int(head_c.y + sqrt(maxf(0.0, head_r * head_r - d.x * d.x)))
-		if absf(d.x) < head_r - 0.8 and y < CELL_H and img.get_pixel(x, y + 1).a > 0.0:
-			img.set_pixel(x, y, skin.darkened(0.35))
-	# Eyes.
-	var ey := int(head_c.y + 0.6)
+		var y := int(body_c.y - 0.5)
+		if img.get_pixel(x, y).a > 0.0 and absf(x + 0.5 - body_c.x) < bs.x - 0.5:
+			img.set_pixel(x, y, trim)
+	match kind:
+		2:   # acid sac on the back
+			_disc(img, body_c + Vector2(0, 0.6), Vector2(1.6, 1.4), accent)
+		4:   # glowing belly
+			_disc(img, body_c + Vector2(0, 0.8), Vector2(bs.x - 1.2, bs.y - 1.2), accent)
+			_disc(img, body_c + Vector2(-0.8, 0.2), Vector2(0.8, 0.7), accent.lightened(0.5))
+	_disc(img, head_c, hs, body.lightened(0.08))
+	# Feelers (drones, spitters) or a crest (overseers).
+	if kind == 0 or kind == 2:
+		var droop := 1.5 if panic else 0.0
+		for sgn: float in [-1.0, 1.0]:
+			var a := head_c + Vector2(sgn * 1.0, -hs.y + 0.5)
+			for k: int in range(3):
+				var q := a + Vector2(sgn * (k + 1) * 0.8, -(k + 1) * 0.9 + droop * k * 0.5)
+				if q.x >= 0 and q.y >= 0 and q.x < CELL_W and q.y < CELL_H:
+					img.set_pixelv(Vector2i(q), trim.darkened(0.3))
+	elif kind == 3:
+		for k: int in range(4):
+			var q := head_c + Vector2(0, -hs.y - k + 0.5)
+			if q.y >= 0:
+				img.set_pixel(int(q.x), int(q.y), accent)
+				if k < 3:
+					img.set_pixel(int(q.x) - 1, int(q.y) + 1, accent.darkened(0.2))
+					img.set_pixel(int(q.x) + 1, int(q.y) + 1, accent.darkened(0.2))
+	# Big black eyes, wide apart; wider and with a gaping mouth in panic.
+	var ey := int(head_c.y + 0.2)
 	var ex := int(head_c.x)
-	img.set_pixel(ex - 2, ey, OUTLINE)
-	img.set_pixel(ex + 1, ey, OUTLINE)
+	var spread := 2 if hs.x >= 2.8 else 1
+	for sgn: int in [-1, 1]:
+		var x0 := ex + (sgn * spread) - (1 if sgn < 0 else 0)
+		for q: Vector2i in [Vector2i(x0, ey), Vector2i(x0, ey - 1), Vector2i(x0 + sgn, ey), Vector2i(x0 + sgn, ey - 1)]:
+			if q.x >= 0 and q.x < CELL_W:
+				img.set_pixelv(q, EYE)
+		if not panic:
+			img.set_pixel(x0, ey - 1, Color("#cfe8ff"))   # a glint
 	if panic:
-		img.set_pixel(ex - 1, ey + 2, OUTLINE)
-		img.set_pixel(ex, ey + 2, OUTLINE)
+		img.set_pixel(ex - 1, ey + 2, EYE)
+		img.set_pixel(ex, ey + 2, EYE)
 	_outline(img)
-	# Shadow under the feet, behind everything.
 	var shadow := Image.create(CELL_W, CELL_H, false, Image.FORMAT_RGBA8)
 	shadow.fill(Color(0, 0, 0, 0))
-	_disc(shadow, Vector2(cx, CELL_H - 2.0), Vector2(bs.x + 0.8, 1.4), SHADOW)
+	_disc(shadow, Vector2(cx, CELL_H - 2.0), Vector2(bs.x + 1.0, 1.4), SHADOW)
 	shadow.blend_rect(img, Rect2i(0, 0, CELL_W, CELL_H), Vector2i.ZERO)
 	return shadow
 

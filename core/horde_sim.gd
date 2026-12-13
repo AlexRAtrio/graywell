@@ -7,8 +7,8 @@ extends RefCounted
 ## it, feeds it input, and drains `messages` and `deaths` every frame.
 
 const FlowPlannerScript := preload("res://core/flow_planner.gd")
-const MAP_W := 96
-const MAP_H := 64
+const MAP_W := 128
+const MAP_H := 88
 const NIGHTS := 8
 const WAVE_SIZE: Array[int] = [500, 1500, 3000, 4000, 5500, 7000, 8500, 9500]
 # Boss nights: halfway through the wave a warlord arrives with a brute escort.
@@ -100,6 +100,10 @@ const PACE_MAX := 1.3
 # pass within LURE_RANGE tiles of a gun, catapult or light go and wreck it.
 const AGGRO_CAUTION := 4
 const LURE_RANGE := 2.5
+# Impatience: a raider loses a point of caution on average every this many
+# seconds it spends on the map, so careful ones don't dither forever between
+# routes; they grow bolder the longer the night drags on.
+const IMPATIENCE_SECONDS := 12.0
 const KNOCKBACK := 0.35         # tiles a non-lethal hit shoves a raider                  # one field re-planned every this many frames
 const BEACON_HP := 100
 const START_SCRAP := 200
@@ -698,6 +702,8 @@ func _step(from: int, to: int, dt: float) -> void:
 			flee_t[i] = 0.0
 		if not fleeing[i] and t >= 2:
 			_type_actions(i, t, b)
+		if caution[i] > 0 and scout[i] == 0 and _rng.randf() < dt / IMPATIENCE_SECONDS:
+			caution[i] -= 1
 		var cx := clampi(roundi(p.x), 0, w - 1)
 		var cy := clampi(roundi(p.y), 0, MAP_H - 1)
 		# Furious raiders follow the reckless field: danger doesn't turn them.

@@ -29,11 +29,127 @@ const WATER_C := Color("#4f7f9a")
 const WATER_LIGHT := Color("#7fa9c0")
 
 
-## The first designed level, "the Graywell pass": a broad valley between cliffs
+## The level: "Graywell Hold". The beacon stands on a plateau ringed by
+## cliffs, with four natural gaps in the ring: west (the town road), north-east
+## (the bridge road), south-east and south-west (narrow, steep). Outside:
+##   - north: a mountain ridge with one pass;
+##   - west: a pine forest, then the ruined town in the south-west, a maze of
+##     houses and narrow streets;
+##   - east: a river with two bridges and an icy ford to the south;
+##   - south: a frozen lake, wide open and fast;
+##   - a broken outer ridge between them that splits the horde's approaches.
+func generate(width: int, height: int, seed_value: int) -> void:
+	grid = TileGrid.new(width, height)
+	ground.resize(width * height)
+	ground.fill(Ground.SNOW)
+	pines.clear()
+	beacon = Vector2i(width / 2 - 4, height / 2 - 4)
+	var noise := FastNoiseLite.new()
+	noise.seed = seed_value
+	noise.frequency = 0.08
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_value
+	var river_x := width - 30
+	var lake := Vector2(width * 0.55, height - 10)
+	var town := Rect2i(6, height - 34, 34, 28)
+	# Gaps in the plateau ring (angle in degrees, half-width in tiles).
+	var gaps := [[180.0, 2.5], [-40.0, 2.0], [40.0, 1.5], [135.0, 1.2]]
+	# The outer ridge: an arc of cliffs with breaks, further out.
+	var outer_breaks := [[180.0, 4.0], [-80.0, 3.0], [-10.0, 5.0], [70.0, 4.0], [120.0, 3.0]]
+	for y: int in range(height):
+		for x: int in range(width):
+			var c := Vector2i(x, y)
+			var i := x + y * width
+			var off := Vector2(c - beacon) * Vector2(1.0, 1.35)
+			var r := off.length()
+			var ang := rad_to_deg(off.angle())
+			var wob := noise.get_noise_2d(x * 1.1, y * 1.1) * 2.0
+			# Mountain ridge along the north edge, with one pass.
+			var top := 6.0 + noise.get_noise_1d(x * 1.5) * 4.0 + (6.0 if absi(x - width / 4) < 10 else 0.0)
+			if y < top and absi(x - (width / 2 + 14)) > 2:
+				grid.set_terrain(c, TileGrid.Terrain.ROCK)
+				continue
+			# The plateau ring.
+			if r > 13.0 + wob and r < 16.0 + wob and not _in_gap(ang, r, gaps):
+				grid.set_terrain(c, TileGrid.Terrain.ROCK)
+				continue
+			# The broken outer ridge.
+			if r > 27.0 + wob * 1.5 and r < 29.5 + wob * 1.5 and not _in_gap(ang, r, outer_breaks) and y > top + 2:
+				grid.set_terrain(c, TileGrid.Terrain.ROCK)
+				continue
+			# The river, three wide, wandering; an icy ford in the south.
+			var rx := river_x + roundi(noise.get_noise_1d(y * 2.0 + 50.0) * 3.0)
+			if x >= rx - 1 and x <= rx + 1:
+				if y > height - 20 and y < height - 14:
+					ground[i] = Ground.ICE
+					continue
+				ground[i] = WATER
+				grid.set_terrain(c, TileGrid.Terrain.ROCK)
+				continue
+			# The frozen lake.
+			if (Vector2(c) - lake).length() < 9.0 + wob * 2.0:
+				ground[i] = Ground.ICE
+				continue
+			# Forest west of the plateau.
+			if x > 8 and x < 34 and y < height - 36 and noise.get_noise_2d(x * 2.0, y * 2.0) > -0.05 and rng.randf() < 0.55:
+				pines[c] = true
+	_town(town, rng)
+	# Roads: west through the town gate to the plateau, east over two bridges.
+	var mid := beacon.y
+	for x: int in range(0, beacon.x):
+		for t: int in [mid, mid + 1]:
+			_bridge_road(Vector2i(x, t))
+	var ne_y := beacon.y - 12
+	for x: int in range(beacon.x + 10, width):
+		for t: int in [ne_y, ne_y + 1]:
+			_bridge_road(Vector2i(x, t))
+	for y: int in range(ne_y, beacon.y - 6):
+		_bridge_road(Vector2i(beacon.x + 10, y))
+	var se_y := beacon.y + 16
+	for x: int in range(beacon.x + 6, width):
+		for t: int in [se_y, se_y + 1]:
+			_bridge_road(Vector2i(x, t))
+	grid.set_terrain(beacon, TileGrid.Terrain.BEACON)
+	queue_redraw()
+
+
+func _in_gap(ang: float, r: float, gaps: Array) -> bool:
+	for g: Array in gaps:
+		var half := rad_to_deg(float(g[1]) / r)
+		if absf(wrapf(ang - float(g[0]), -180.0, 180.0)) <= half:
+			return true
+	return false
+
+
+## The ruined town: a grid of houses (stone walls, a door, some walls fallen)
+## along narrow streets.
+func _town(area: Rect2i, rng: RandomNumberGenerator) -> void:
+	for by: int in range(area.position.y, area.end.y - 4, 7):
+		for bx: int in range(area.position.x, area.end.x - 5, 8):
+			if rng.randf() < 0.15:
+				continue   # an empty plot: a little square
+			var w := rng.randi_range(4, 6)
+			var h := rng.randi_range(3, 5)
+			var door := rng.randi_range(0, 3)
+			for y: int in range(h):
+				for x: int in range(w):
+					if not (x == 0 or y == 0 or x == w - 1 or y == h - 1):
+						continue
+					var is_door := (door == 0 and y == 0 and x == w / 2) or (door == 1 and y == h - 1 and x == w / 2) \
+						or (door == 2 and x == 0 and y == h / 2) or (door == 3 and x == w - 1 and y == h / 2)
+					if is_door or rng.randf() < 0.12:
+						continue
+					var c := Vector2i(bx + x, by + y)
+					if grid.in_bounds(c) and grid.get_terrain(c) == TileGrid.Terrain.OPEN:
+						grid.set_terrain(c, TileGrid.Terrain.WALL)
+						pines.erase(c)
+
+
+## The old level, "the Graywell pass": a broad valley between cliffs
 ## to the north and south. The beacon sits in the middle. A river cuts the
 ## east side, crossed by two bridges; the west is open ground. A couple of
 ## rock spurs and ruins break the plain, but most of it is free to build on.
-func generate(width: int, height: int, seed_value: int) -> void:
+func generate_pass(width: int, height: int, seed_value: int) -> void:
 	grid = TileGrid.new(width, height)
 	ground.resize(width * height)
 	ground.fill(Ground.SNOW)

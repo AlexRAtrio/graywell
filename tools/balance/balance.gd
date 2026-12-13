@@ -1,0 +1,109 @@
+extends SceneTree
+## Headless balance runs: plays whole campaigns of HordeSim with simple
+## build strategies and prints a line per night. No window, no scene.
+##
+##   godot --headless --path . -s tools/balance/balance.gd -- [bots=naive,funnel,mixed] [nights=8] [seeds=2]
+##
+## Bots, each building by day with what scrap it has:
+##   none    builds nothing (the floor)
+##   naive   turrets scattered round the beacon
+##   funnel  a wall ring with one gap, mines in the gap, catapults and turrets behind it
+##   mixed   a looser ring of MG nests, catapults, floodlights and turrets, repaired each day
+
+const DT := 1.0 / 60.0
+const MAX_NIGHT_SECONDS := 600.0
+
+
+func _initialize() -> void:
+	var args := {"bots": "none,naive,funnel,mixed", "nights": "8", "seeds": "2"}
+	for a: String in OS.get_cmdline_user_args():
+		var kv := a.split("=")
+		if kv.size() == 2:
+			args[kv[0]] = kv[1]
+	var nights := int(args["nights"])
+	for bot: String in String(args["bots"]).split(","):
+		for seed: int in range(int(args["seeds"])):
+			_campaign(bot, seed, nights)
+	quit()
+
+
+func _campaign(bot: String, seed: int, nights: int) -> void:
+	var map := ColonyMap.new()
+	map.generate(HordeSim.MAP_W, HordeSim.MAP_H, 11)
+	var sim := HordeSim.new()
+	sim.setup(map.grid, map.beacon, 1000 + seed)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed
+	var start := Time.get_ticks_msec()
+	while sim.phase == "day" and sim.night <= nights:
+		_build(bot, sim, rng)
+		sim._build_flow()
+		var night := sim.night
+		var built := sim.structures.size()
+		var k0 := sim.kills
+		var r0 := sim.routs
+		sim._start_night()
+		var t := 0.0
+		while sim.phase == "night" and t < MAX_NIGHT_SECONDS:
+			sim._night_frame(DT)
+			t += DT
+		if sim.phase == "night":
+			var fl := 0
+			var sc := 0
+			var stuck := 0
+			for i: int in range(sim.n):
+				fl += sim.fleeing[i]
+				sc += 1 if sim.scout[i] != 0 else 0
+				if sim.pos[i].distance_to(sim.prev[i]) < 0.01:
+					stuck += 1
+			print("   still on the map: %d (fleeing %d, scouts %d, not moving %d), to spawn %d" % [sim.n, fl, sc, stuck, sim.to_spawn])
+		sim.messages.clear()
+		sim.deaths.clear()
+		print("%-6s seed %d  night %d  %-5s beacon %3d  kills %5d  fled %4d  lost %3d/%3d  scrap %5d  %3ds" % [
+			bot, seed, night, sim.phase if sim.phase != "night" else "TIME", sim.beacon_hp, sim.kills - k0,
+			sim.routs - r0, built - sim.structures.size(), built, int(sim.scrap), int(t)])
+	print("%-6s seed %d  => %s after night %d  (%.1f s real)" % [bot, seed, sim.phase.to_upper(), mini(sim.night, nights), (Time.get_ticks_msec() - start) / 1000.0])
+	map.free()
+
+
+func _try(sim: HordeSim, what: String, c: Vector2i) -> void:
+	if sim.can_place(what, c):
+		sim._place(what, c)
+
+
+func _build(bot: String, sim: HordeSim, rng: RandomNumberGenerator) -> void:
+	var b := sim.beacon
+	for c: Vector2i in sim.structures.keys():
+		sim._repair(c)
+	match bot:
+		"naive":
+			for _k: int in range(3000):
+				if sim.scrap < 40:
+					break
+				_try(sim, "turret", b + Vector2i(rng.randi_range(-7, 7), rng.randi_range(-7, 7)))
+		"funnel":
+			var r := 9
+			for y: int in range(-r, r + 1):
+				for x: int in range(-r, r + 1):
+					if maxi(absi(x), absi(y)) == r and not (y == r and absi(x) <= 1):
+						_try(sim, "wall", b + Vector2i(x, y))
+			for k: int in range(4):
+				for x: int in range(-1, 2):
+					if sim.scrap > 60:
+						_try(sim, "mine", b + Vector2i(x, r + 2 + k * 2))
+			var turn := 0
+			for sp: Vector2i in [Vector2i(0, 4), Vector2i(-3, 4), Vector2i(3, 4), Vector2i(-2, 7), Vector2i(2, 7), Vector2i(0, 1), Vector2i(-5, 3), Vector2i(5, 3), Vector2i(-4, 7), Vector2i(4, 7)]:
+				_try(sim, "catapult" if turn % 2 == 0 else "turret", b + sp)
+				turn += 1
+			for _k: int in range(500):
+				if sim.scrap < 40:
+					break
+				_try(sim, "turret", b + Vector2i(rng.randi_range(-4, 4), rng.randi_range(3, 8)))
+		"mixed":
+			var order := ["mg", "catapult", "light", "turret"]
+			for _k: int in range(3000):
+				if sim.scrap < 40:
+					break
+				var a := rng.randf() * TAU
+				var d := rng.randf_range(3.0, 7.0)
+				_try(sim, order[_k % order.size()], b + Vector2i((Vector2.from_angle(a) * d).round()))

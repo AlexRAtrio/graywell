@@ -40,8 +40,8 @@ const ZOOM_LEVELS: Array[float] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0]
 const TYPE_WEIGHT := [0.86, 0.07, 0.05, 0.02]
 const TYPE_FEAR := [1.0, 0.4, 1.2, 0.6]
 const TYPE_HP := [1, 5, 1, 3]
-const TYPE_SCRAP := [0.15, 0.8, 0.4, 1.5]
-const DAWN_SCRAP := 50         # paid at dawn, plus 20 per night survived
+const TYPE_SCRAP := [0.25, 1.2, 0.6, 2.0]
+const DAWN_SCRAP := 120        # paid at dawn, plus 40 per night survived
 const TYPE_FIELD := [0, 1, 0, 0]
 const FIELD_BREAK_MULT := [1.0, 0.25]
 const TYPE_DPS := [1.0, 4.0, 0.5, 1.0]
@@ -52,11 +52,11 @@ const REPATH_SECONDS := 1.5
 # danger, and how easily they scare. Raiders share one flow field per
 # (break group, caution band), re-planned all night as the danger map changes.
 const CAUTION_BANDS := [-5, -2, 2, 5]      # band edges: reckless, steady, careful
-const BAND_DANGER_WEIGHT := [0.0, 2.0, 8.0]
+const BAND_DANGER_WEIGHT := [0.5, 4.0, 12.0]
 const CAUTION_FEAR := 0.08                 # fear multiplier per caution point
-const DANGER_PER_DEATH := 1.0
+const DANGER_PER_DEATH := 2.5
 const DANGER_PER_SHOT := 0.15              # cells a shooter fires into get warier
-const DANGER_DECAY := 0.92                 # per second
+const DANGER_DECAY := 0.96                 # per second (half-life ~17 s)
 const REPLAN_FRAMES := 12
 # Ragdolls: the killing shot throws the body back and up; it spins, bounces,
 # slides to a stop lying down, stays a while and fades.
@@ -65,10 +65,10 @@ const CORPSE_STAY := 12.0
 const GRAVITY := 30.0           # tiles / s^2, on the fake height axis
 const KNOCKBACK := 0.35         # tiles a non-lethal hit shoves a raider                  # one field re-planned every this many frames
 const BEACON_HP := 100
-const START_SCRAP := 60
+const START_SCRAP := 200
 # Buildables: cost, HP; turrets also range (tiles) and shots per second.
 const BUILD := {
-	"wall": {"cost": 5, "hp": 40.0},
+	"wall": {"cost": 2, "hp": 40.0},
 	"turret": {"cost": 30, "hp": 60.0, "range": 6.0, "rate": 2.5},
 	# Lobs a boulder at the thickest crowd in range; everything near the impact
 	# dies and is thrown outward. Slow, can't hit close.
@@ -171,6 +171,8 @@ var _dragging := false
 var _rng := RandomNumberGenerator.new()
 var _keeper_path: Array[Vector2i] = []
 var _hover := Vector2i(-1, -1)
+var _painting := false
+var _paint_last := Vector2i.ZERO
 var _note := ""
 var _note_t := 0.0
 var _help: PanelContainer
@@ -426,7 +428,9 @@ func _plan_field(f: int) -> void:
 	if dw > 0.0:
 		for i: int in range(count):
 			if danger[i] > 0.05:
-				enter[i] += danger[i] * dw
+				# Superlinear: a spot where many died is avoided far more than
+				# a few scattered deaths would suggest.
+				enter[i] += danger[i] * (1.0 + 0.15 * danger[i]) * dw
 	for c: Vector2i in structures:
 		enter[grid.index_of(c)] += float(structures[c]["hp"]) * BREAK_COST * break_mult
 	var cost := _dijkstra(enter)
@@ -568,7 +572,6 @@ func _repair(c: Vector2i) -> void:
 	scrap -= cost
 	structures[c]["hp"] = structures[c]["max_hp"]
 	_repath_dirty = true
-	_build_flow()
 
 
 ## Selling by day refunds the cost, scaled by how damaged it is.
@@ -642,7 +645,7 @@ func _end_night() -> void:
 		phase = "won"
 		_say("The ship landed. You held all %d nights! Press N for a new game." % NIGHTS)
 	else:
-		var pay := DAWN_SCRAP + 20 * night
+		var pay := DAWN_SCRAP + 40 * night
 		scrap += pay
 		night += 1
 		phase = "day"
@@ -681,7 +684,7 @@ func _add_raider(at: Vector2) -> void:
 	hp[i] = TYPE_HP[t]
 	courage[i] = _rng.randf_range(0.7, 1.0)
 	# Caution: a rough bell curve over -5..+5, so most are near 0.
-	caution[i] = clampi(5 + _rng.randi_range(-3, 3) + _rng.randi_range(-2, 2), 0, 10)
+	caution[i] = clampi(6 + _rng.randi_range(-3, 3) + _rng.randi_range(-2, 2), 0, 10)
 	fleeing[i] = 0
 	flee_t[i] = 0.0
 	born[i] = _night_time
@@ -1361,13 +1364,13 @@ Each night a horde walks in from the map edges and heads for the beacon (centre)
 
 [b]DAY[/b]  (time is stopped, take your time)
 [color=#ff9a80]Red markers[/color] = where tonight's horde comes from. [color=#ff9a80]Red line[/color] = the route it will walk.
-[b]1[/b] Wall (5 scrap): blocks the way. The horde walks round it, or breaks it if the detour is long.
+[b]1[/b] Wall (2 scrap): blocks the way. The horde walks round it, or breaks it if the detour is long.
 [b]2[/b] Turret (30): shoots on its own at anything in its circle.
 [b]3[/b] Catapult (60): lobs a boulder into the thickest crowd in its big circle and sends bodies flying. Slow, and can't hit close (inner red ring).
 [b]4[/b] Floodlight (40): raiders in its glow keep getting frightened.
 [b]5[/b] Mine (15): hidden; blows up the first raider to step on it, and its friends.
 [b]6[/b] Repair: restore a damaged building (the price shows by the cursor).   [b]7[/b] Sell: scrap back.
-Left-click places. Watch the red line bend as you build: lead the horde past your turrets.
+Left-click places; hold and drag to build a line. Watch the red line bend as you build: lead the horde past your turrets.
 [b]Enter[/b] starts the night.
 
 [b]NIGHT[/b]
@@ -1492,6 +1495,27 @@ func _toggle_speed() -> void:
 
 # --- Input ---------------------------------------------------------------------------
 
+func _apply_tool(c: Vector2i) -> void:
+	match tool:
+		"sell":
+			_sell(c)
+		"repair":
+			_repair(c)
+		_:
+			if can_place(tool, c):
+				_place(tool, c)
+
+
+## Cells on the line from a to b (Bresenham), without a.
+func _line(a: Vector2i, b: Vector2i) -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	var d := b - a
+	var steps := maxi(absi(d.x), absi(d.y))
+	for k: int in range(1, steps + 1):
+		cells.append(a + Vector2i((Vector2(d) * k / steps).round()))
+	return cells
+
+
 func _cell_under_mouse() -> Vector2i:
 	return Vector2i((get_global_mouse_position() / TILE).floor())
 
@@ -1500,21 +1524,26 @@ func _unhandled_input(event: InputEvent) -> void:
 	var motion := event as InputEventMouseMotion
 	if motion != null:
 		_hover = _cell_under_mouse()
+		if _painting and phase == "day":
+			# Drag to build: apply the tool to every cell on the line since last time.
+			for c: Vector2i in _line(_paint_last, _hover):
+				_apply_tool(c)
+			_paint_last = _hover
+			_refresh_ui()
 		if _dragging:
 			camera.position -= motion.relative / camera.zoom.x
 		return
 	var button := event as InputEventMouseButton
 	if button != null:
 		var c := _cell_under_mouse()
-		if button.pressed and button.button_index == MOUSE_BUTTON_LEFT:
+		if button.button_index == MOUSE_BUTTON_LEFT and not button.pressed and _painting:
+			_painting = false
+			_build_flow()
+		elif button.pressed and button.button_index == MOUSE_BUTTON_LEFT:
 			if phase == "day":
-				if tool == "sell":
-					_sell(c)
-				elif tool == "repair":
-					_repair(c)
-				elif can_place(tool, c):
-					_place(tool, c)
-					_build_flow()
+				_painting = true
+				_paint_last = c
+				_apply_tool(c)
 				_refresh_ui()
 			elif phase == "night":
 				_scare(get_global_mouse_position() / TILE - Vector2(0.5, 0.5), 2.5)

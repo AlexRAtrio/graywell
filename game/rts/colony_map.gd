@@ -24,6 +24,57 @@ var show_grid := false
 var _tint := FastNoiseLite.new()
 
 
+## A mostly open plain: lots of room to build. A few rock outcrops, small
+## stands of trees, a frozen pond or two, the roads and a couple of ruins.
+func generate(width: int, height: int, seed_value: int) -> void:
+	grid = TileGrid.new(width, height)
+	ground.resize(width * height)
+	ground.fill(Ground.SNOW)
+	pines.clear()
+	beacon = Vector2i(width / 2, height / 2)
+	var noise := FastNoiseLite.new()
+	noise.seed = seed_value
+	noise.frequency = 0.05
+	var noise2 := FastNoiseLite.new()
+	noise2.seed = seed_value + 7
+	noise2.frequency = 0.09
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_value
+	for y: int in range(height):
+		for x: int in range(width):
+			var c := Vector2i(x, y)
+			if TileGrid.distance(c, beacon) <= 10:
+				continue
+			var nv := noise.get_noise_2d(x, y)
+			var mv := noise2.get_noise_2d(x, y)
+			if nv > 0.47:
+				grid.set_terrain(c, TileGrid.Terrain.ROCK)
+			elif nv < -0.62:
+				ground[x + y * width] = Ground.ICE
+			elif mv > 0.48 and rng.randf() < 0.6:
+				pines[c] = true
+	for x: int in range(width):
+		var y := beacon.y + roundi(noise.get_noise_1d(x * 3.0) * 4.0)
+		for t: int in [y, y + 1]:
+			_road(Vector2i(x, t))
+	for y: int in range(height):
+		var x := beacon.x + roundi(noise.get_noise_1d(y * 3.0 + 99.0) * 4.0)
+		for t: int in [x, x + 1]:
+			_road(Vector2i(t, y))
+	for i: int in range(4):
+		var w := rng.randi_range(4, 6)
+		var h := rng.randi_range(3, 5)
+		var at := Vector2i(rng.randi_range(2, width - w - 3), rng.randi_range(2, height - h - 3))
+		if TileGrid.distance(at, beacon) < 14:
+			continue
+		for x: int in range(w):
+			for y: int in range(h):
+				if (x == 0 or y == 0 or x == w - 1 or y == h - 1) and rng.randf() < 0.6:
+					grid.set_terrain(at + Vector2i(x, y), TileGrid.Terrain.WALL)
+	grid.set_terrain(beacon, TileGrid.Terrain.BEACON)
+	queue_redraw()
+
+
 func _draw() -> void:
 	_tint.seed = 3
 	_tint.frequency = 0.05

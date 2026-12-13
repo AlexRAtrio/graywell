@@ -76,6 +76,15 @@ Repair by day costs 60% of the price of the missing HP. Selling refunds the valu
 - **Personality:** each raider has a caution score from −5 (reckless) to +5 (careful), leaning careful. It decides how much detour they'll take to avoid danger (three bands share fields) and how easily they scare. When a lane turns deadly, the careful ones peel off to other routes while the reckless ones charge on.
 - Fleeing raiders run downhill to the nearest map edge and leave there.
 
+### 5.1b Stance, comfort band and utility (v1's stance AI, for a crowd)
+
+Courage doubles as each alien's **stance** (0 terrified to 1 far too comfortable). Each has a **comfort target** T (0.6 plus 0.02 per caution point, lower the longer it has been on the map) and a band of ±0.12.
+
+- **Position values** move the stance every second: known danger at its cell (−0.012 per point, capped), floodlit (−0.03), quiet and dark (+0.03), crowded with its own (up to +0.04). Seeing a building fall or the keeper go down: +0.25 to everyone within 6–8 tiles. The fear events below still apply.
+- **Decision**, about once a second: four actions, each predicted over the next ~4 cells of its route: *push on* (direct route), *careful route* (route that avoids danger), *hold back* (step to the darkest, safest cell nearby, slowly) and *charge* (direct, faster, goes for guns and lights, but spends nerve). It keeps the actions whose predicted stance lands inside its band and picks the most **useful** (progress toward the beacon, times speed); if none fits, the one that lands closest to T.
+- Panic and rally thresholds sit relative to T, so a desperate alien doesn't break at the first scare. The last few of a night (or everyone left, 100 s after the last spawn) stop weighing and charge.
+- **Inspectable:** point at an alien at night to see its stance, band, the four options with predicted stance and utility, and its choice.
+
 ### 5.2 Fear (the core system)
 
 Each raider has a **courage** value. It drops from:

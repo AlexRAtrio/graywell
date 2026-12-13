@@ -266,3 +266,47 @@ func test_the_swarm_remembers_a_catapult_and_marks_it() -> void:
 	sim.plan_wave()
 	assert_that(sim.marked).is_equal(Vector2i(40, 32))
 	assert_str(sim.wave_reason).contains("catapult to the west")
+
+
+func _one_alien(at: Vector2) -> HordeSim:
+	var sim := _sim()
+	sim._start_night()
+	sim.to_spawn = 0
+	sim._spawn_acc = -1e9
+	sim._scout_t = 1e9
+	sim._add_raider(at)
+	sim.kind[0] = 0
+	sim.scout[0] = 0
+	sim.caution[0] = 5
+	sim._refresh_pv()
+	return sim
+
+
+func test_an_alien_that_feels_too_safe_charges() -> void:
+	var sim := _one_alien(Vector2(8, 32))
+	sim.courage[0] = 1.0
+	assert_int(sim.decide(0)).is_equal(HordeSim.Act.CHARGE)
+
+
+func test_a_shaken_alien_holds_back_or_takes_the_careful_route() -> void:
+	var sim := _one_alien(Vector2(8, 32))
+	sim.courage[0] = 0.3
+	assert_int(sim.decide(0)).is_in([HordeSim.Act.HOLD, HordeSim.Act.CAREFUL])
+
+
+func test_a_comfortable_alien_does_the_most_useful_thing_in_its_band() -> void:
+	var sim := _one_alien(Vector2(8, 32))
+	sim.courage[0] = sim.comfort_target(0)
+	var a := sim.decide(0)
+	for o: Dictionary in sim.evaluate(0):
+		if o["act"] == a:
+			assert_bool(o["in_band"]).is_true()
+	assert_int(a).is_not_equal(HordeSim.Act.HOLD)
+
+
+func test_danger_and_light_lower_the_position_value() -> void:
+	var sim := _one_alien(Vector2(8, 32))
+	var quiet := sim.position_value(Vector2(8, 20))
+	sim.planner.add_danger(Vector2(8, 20), 5.0, 1)
+	sim._refresh_pv()
+	assert_float(sim.position_value(Vector2(8, 20))).is_less(quiet)

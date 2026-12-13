@@ -90,7 +90,12 @@ func _campaign(bot: String, seed: int, nights: int) -> void:
 						hitting += 1
 					if sim.fury[i] > 0.0:
 						furious += 1
-				print("     backing off %4d" % backing)
+				var acts := [0, 0, 0, 0]
+				var cs := 0.0
+				for i: int in range(sim.n):
+					acts[sim.act[i]] += 1
+					cs += sim.courage[i]
+				print("     backing off %4d  acts push/careful/hold/charge %s  mean stance %.2f" % [backing, str(acts), cs / maxf(1, sim.n)])
 				var ks := _why.keys()
 				ks.sort_custom(func(a, b2): return _why[a] > _why[b2])
 				for kk in ks.slice(0, 5):
@@ -115,7 +120,7 @@ func _campaign(bot: String, seed: int, nights: int) -> void:
 			print("   holding ", hold, " bands ", gs)
 			for i: int in range(mini(sim.n, 6)):
 				var c := Vector2i(sim.pos[i].round())
-				print("     ", sim.pos[i], " kind ", sim.kind[i], " caution ", sim.caution[i], " dist ", sim.dist[sim.grid.index_of(c)], " dir ", sim.flows[sim._field_of(sim.kind[i], sim.caution[i])][sim.grid.index_of(c)], " lure ", sim._lure[sim.grid.index_of(c)], " struct-adj ", sim.structures.has(c + Vector2i(sim.flows[sim._field_of(sim.kind[i], sim.caution[i])][sim.grid.index_of(c)].round())))
+				print("     ", sim.pos[i], " kind ", sim.kind[i], " caution ", sim.caution[i], " dist ", sim.dist[sim.grid.index_of(c)], " dir ", sim.flows[sim._field_of(sim.kind[i], sim.caution[i])][sim.grid.index_of(c)], " lure ", sim._lure[sim.grid.index_of(c)], " act ", sim.act[i], " S ", snappedf(sim.courage[i], 0.01), " T ", snappedf(sim.comfort_target(i), 0.01), " pv ", snappedf(sim.position_value(sim.pos[i]), 0.001), " opts ", sim.evaluate(i).map(func(o): return [o["act"], snappedf(o["stance"], 0.01), snappedf(o["utility"], 0.1)]), " prev ", sim.prev[i])
 			print("   still on the map: %d (fleeing %d, scouts %d, not moving %d), to spawn %d" % [sim.n, fl, sc, stuck, sim.to_spawn])
 		sim.messages.clear()
 		sim.deaths.clear()

@@ -104,6 +104,18 @@ const LURE_RANGE := 2.5
 # seconds it spends on the map, so careful ones don't dither forever between
 # routes; they grow bolder the longer the night drags on.
 const IMPATIENCE_SECONDS := 12.0
+# Upgrades bought by day, for everything of that kind, old and new.
+# Each has a price per level and up to `max` levels.
+const UPGRADES := {
+	"range": {"label": "Gun range +1", "cost": [60, 100, 150], "max": 3},
+	"rate": {"label": "Gun fire rate +25%", "cost": [80, 130, 190], "max": 3},
+	"walls": {"label": "Wall HP +50%", "cost": [40, 70, 110], "max": 3},
+	"catapult": {"label": "Catapult reload +30%", "cost": [70, 120, 180], "max": 3},
+}
+# The adaptive horde: each night's makeup answers what it knows of your
+# defences. How much it adapts grows with what last night's survivors told it.
+const ADAPT_BASE := 0.4
+const TYPE_NAMES := ["grunts", "brutes", "snipers", "officers", "sappers"]
 const KNOCKBACK := 0.35         # tiles a non-lethal hit shoves a raider                  # one field re-planned every this many frames
 const BEACON_HP := 100
 const START_SCRAP := 200
@@ -217,6 +229,11 @@ var _rng := RandomNumberGenerator.new()
 var _keeper_path: Array[Vector2i] = []
 
 var beacon := Vector2i.ZERO
+var upgrades := {"range": 0, "rate": 0, "walls": 0, "catapult": 0}
+## Tonight's type mix (sums to 1) and why the horde chose it.
+var wave_weights: Array[float] = []
+var wave_reason := ""
+var _intel_share := 0.0
 ## Lines for the player, oldest first. The game shows and clears them.
 var messages: Array[String] = []
 ## Bodies to draw: [position, push direction, type, blast]. The game clears them.
@@ -255,8 +272,109 @@ func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int) -> void:
 	kills = 0
 	routs = 0
 	survivors = 0
+	for k: String in upgrades:
+		upgrades[k] = 0
+	_intel_share = 0.0
 	_build_flow()
 	_pick_spawn_points()
+	plan_wave()
+
+
+## Buys the next level of an upgrade by day. Returns false if it can't.
+func buy_upgrade(what: String) -> bool:
+	var spec: Dictionary = UPGRADES[what]
+	var lvl: int = upgrades[what]
+	if phase != "day" or lvl >= int(spec["max"]) or scrap < float(spec["cost"][lvl]):
+		return false
+	scrap -= float(spec["cost"][lvl])
+	upgrades[what] = lvl + 1
+	for st: Dictionary in turrets:
+		_apply_gun_upgrades(st)
+	if what == "walls":
+		for c: Vector2i in structures:
+			var w: Dictionary = structures[c]
+			if w["kind"] == "wall":
+				var old := float(w["max_hp"])
+				w["max_hp"] = _wall_hp()
+				w["hp"] = float(w["hp"]) + float(w["max_hp"]) - old
+		_repath_dirty = true
+	return true
+
+
+func upgrade_cost(what: String) -> int:
+	var lvl: int = upgrades[what]
+	var spec: Dictionary = UPGRADES[what]
+	return -1 if lvl >= int(spec["max"]) else int(spec["cost"][lvl])
+
+
+func _wall_hp() -> float:
+	return float(BUILD["wall"]["hp"]) * (1.0 + 0.5 * upgrades["walls"])
+
+
+func _apply_gun_upgrades(st: Dictionary) -> void:
+	var spec: Dictionary = BUILD["mg" if st.get("mg", false) else "turret"]
+	st["range"] = float(spec["range"]) + upgrades["range"]
+	st["rate"] = float(spec["rate"]) * (1.0 + 0.25 * upgrades["rate"])
+
+
+## Tonight's makeup. Night 1 is the plain mix; later nights shift it to
+## counter the defences the horde knows about, more so the more of last
+## night's horde got back to tell it.
+func plan_wave() -> void:
+	wave_weights.clear()
+	for w: float in TYPE_WEIGHT:
+		wave_weights.append(w)
+	if night < 2:
+		wave_weights[0] += wave_weights[4]
+		wave_weights[4] = 0.0
+	wave_reason = ""
+	if night >= 2:
+		var count := {"wall": 0, "gun": 0, "catapult": 0, "light": 0}
+		for c: Vector2i in structures:
+			var k: String = structures[c]["kind"]
+			if k == "turret" or k == "mg":
+				count["gun"] += 1
+			elif count.has(k):
+				count[k] += 1
+		var total := maxf(1.0, float(count["wall"]) * 0.25 + count["gun"] + count["catapult"] + count["light"])
+		var adapt := ADAPT_BASE + (1.0 - ADAPT_BASE) * _intel_share
+		var walls := float(count["wall"]) * 0.25 / total * adapt
+		var guns := float(count["gun"]) / total * adapt
+		var cats := float(count["catapult"]) / total * adapt
+		var lit := float(count["light"]) / total * adapt
+		wave_weights[4] += 0.12 * walls
+		wave_weights[1] += 0.10 * walls + 0.04 * cats
+		wave_weights[2] += 0.10 * guns + 0.06 * cats
+		wave_weights[3] += 0.06 * lit
+		var rest := 0.0
+		for j: int in range(1, wave_weights.size()):
+			rest += wave_weights[j]
+		wave_weights[0] = maxf(0.4, 1.0 - rest)
+		var biggest := maxf(maxf(walls, guns), maxf(cats, lit))
+		if biggest > 0.05:
+			if biggest == walls:
+				wave_reason = "They know about your walls: more sappers and brutes."
+			elif biggest == guns:
+				wave_reason = "They know about your guns: more snipers."
+			elif biggest == cats:
+				wave_reason = "They know about your catapults: brutes and snipers to rush them."
+			else:
+				wave_reason = "They know about your lights: more officers to steady them."
+			if _intel_share < 0.2:
+				wave_reason += " (Few got back last night, so it's mostly a guess.)"
+	var sum := 0.0
+	for w: float in wave_weights:
+		sum += w
+	for j: int in range(wave_weights.size()):
+		wave_weights[j] /= sum
+
+
+## Rough counts by type for the night preview.
+func wave_counts() -> Array[int]:
+	var out: Array[int] = []
+	for w: float in wave_weights:
+		out.append(roundi(w * WAVE_SIZE[night - 1]))
+	return out
 
 
 func _corpse(at: Vector2, push_dir: Vector2, t: int, blast: float = 1.0) -> void:
@@ -389,9 +507,13 @@ func _place(what: String, c: Vector2i, free: bool = false) -> void:
 		return
 	grid.set_terrain(c, TileGrid.Terrain.WALL)
 	structures[c] = {"kind": what, "hp": spec["hp"], "max_hp": spec["hp"]}
+	if what == "wall":
+		structures[c]["hp"] = _wall_hp()
+		structures[c]["max_hp"] = _wall_hp()
 	if what == "turret" or what == "mg":
 		turrets.append({"pos": Vector2(c), "cell": c, "range": spec["range"], "rate": spec["rate"],
 			"cooldown": 0.0, "target": -1, "best": 1e9, "mg": what == "mg"})
+		_apply_gun_upgrades(turrets[-1])
 	if what == "light":
 		lights.append(c)
 	if what == "catapult":
@@ -506,6 +628,7 @@ func _end_night() -> void:
 	keeper_down = 0.0
 	keeper_hp = KEEPER_HP
 	var share := clampf(survivors / INTEL_FULL, 0.0, 1.0)
+	_intel_share = share
 	planner.remember(share)
 	planner.clear_danger()
 	survivors = 0
@@ -518,6 +641,7 @@ func _end_night() -> void:
 		night += 1
 		phase = "day"
 		_pick_spawn_points()
+		plan_wave()
 		messages.append("Night cleared, +%d scrap at dawn. %d%% of what the horde saw got back to it (red on the map). Day %d: build, then Enter." % [pay, roundi(share * 100.0), night])
 
 
@@ -568,10 +692,8 @@ func _add_raider(at: Vector2) -> void:
 	if night in BOSS_NIGHTS and roll < 0.12:
 		roll = 2.0   # the warlord's escort: extra brutes
 		t = 1
-	for j: int in range(TYPE_WEIGHT.size()):
-		if j == 4 and night < 2:
-			continue
-		acc += TYPE_WEIGHT[j]
+	for j: int in range(wave_weights.size()):
+		acc += wave_weights[j]
 		if roll <= acc:
 			t = j
 			break
@@ -892,7 +1014,7 @@ func _update_catapults(delta: float) -> void:
 		if best < 0:
 			cat["cooldown"] = 0.3
 			continue
-		cat["cooldown"] = 1.0 / float(spec["rate"])
+		cat["cooldown"] = 1.0 / (float(spec["rate"]) * (1.0 + 0.3 * upgrades["catapult"]))
 		cat["arm"] = 1.0
 		cat["aim"] = (pos[best] - cp).angle()
 		# Lead the target a little along its path.

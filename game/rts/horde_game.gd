@@ -51,6 +51,9 @@ var _paint_last := Vector2i.ZERO
 var _note := ""
 var _note_t := 0.0
 var _help: PanelContainer
+var _day_panel: PanelContainer      # tonight's preview and the upgrades, by day
+var _preview: Label
+var _upgrade_buttons := {}
 var sim: HordeSim
 var _last_phase := ""
 
@@ -549,6 +552,8 @@ func _build_ui() -> void:
 		_buttons[spec[0]] = b
 	for t: String in ["wall", "turret", "catapult", "mg", "light", "mine", "repair", "sell"]:
 		_buttons[t].toggle_mode = true
+	_day_panel = _make_day_panel()
+	layer.add_child(_day_panel)
 	_help = _make_help_card()
 	layer.add_child(_help)
 	var hint := Label.new()
@@ -593,6 +598,67 @@ Abilities: [b]1[/b] Flare (lights an area and scares everyone in it)  [b]2[/b] C
 Camera: WASD or arrows, mouse wheel to zoom, middle-drag to pan.  [b]N[/b]: new game
 
 [color=#ffd23a]Press H or click to close[/color]"""
+
+
+## Top right, by day: who's coming tonight and why, and upgrades to buy.
+func _make_day_panel() -> PanelContainer:
+	var panel := PanelContainer.new()
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.08, 0.075, 0.07, 0.88)
+	style.set_content_margin_all(5)
+	panel.add_theme_stylebox_override("panel", style)
+	panel.position = Vector2(470, 22)
+	panel.custom_minimum_size = Vector2(164, 0)
+	panel.theme = _ui_theme()
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 2)
+	panel.add_child(box)
+	_preview = Label.new()
+	_preview.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_preview.custom_minimum_size = Vector2(154, 0)
+	_preview.add_theme_font_size_override("font_size", 9)
+	_preview.add_theme_color_override("font_color", Color("#f0e6d8"))
+	box.add_child(_preview)
+	var head := Label.new()
+	head.text = "Upgrades"
+	head.add_theme_font_size_override("font_size", 9)
+	head.add_theme_color_override("font_color", Color("#ffd23a"))
+	box.add_child(head)
+	for k: String in Sim.UPGRADES:
+		var b := Button.new()
+		b.focus_mode = Control.FOCUS_NONE
+		b.add_theme_font_size_override("font_size", 9)
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.pressed.connect(func() -> void:
+			if sim.buy_upgrade(k):
+				_say("Bought: %s." % Sim.UPGRADES[k]["label"])
+			_refresh_ui())
+		box.add_child(b)
+		_upgrade_buttons[k] = b
+	return panel
+
+
+func _refresh_day_panel() -> void:
+	_day_panel.visible = sim.phase == "day"
+	if not _day_panel.visible:
+		return
+	var counts := sim.wave_counts()
+	var lines: Array[String] = ["Night %d: ~%d raiders" % [sim.night, Sim.WAVE_SIZE[sim.night - 1]]]
+	for j: int in range(counts.size()):
+		if counts[j] > 0:
+			lines.append("  %d %s" % [counts[j], Sim.TYPE_NAMES[j]])
+	if sim.night in Sim.BOSS_NIGHTS:
+		lines.append("  and the WARLORD")
+	if sim.wave_reason != "":
+		lines.append(sim.wave_reason)
+	_preview.text = "\n".join(lines)
+	for k: String in _upgrade_buttons:
+		var cost := sim.upgrade_cost(k)
+		var b: Button = _upgrade_buttons[k]
+		var lvl: int = sim.upgrades[k]
+		var pips := "■".repeat(lvl) + "□".repeat(int(Sim.UPGRADES[k]["max"]) - lvl)
+		b.text = "%s %s  %s" % [pips, Sim.UPGRADES[k]["label"], "max" if cost < 0 else str(cost)]
+		b.disabled = cost < 0 or sim.scrap < cost
 
 
 func _make_help_card() -> PanelContainer:
@@ -660,6 +726,7 @@ func _refresh_ui() -> void:
 	_buttons["speed"].visible = sim.phase == "night"
 	_buttons["pause"].text = "Resume" if _paused else "Pause"
 	_buttons["speed"].text = "%dx" % _speed
+	_refresh_day_panel()
 
 
 func _refresh_hud() -> void:
@@ -673,6 +740,8 @@ func _refresh_hud() -> void:
 		t += "   Keeper %s" % ("DOWN %ds" % ceili(sim.keeper_down) if sim.keeper_down > 0.0 else "%d/%d" % [ceili(sim.keeper_hp), int(Sim.KEEPER_HP)])
 	t += "   %d FPS" % Engine.get_frames_per_second()
 	_hud.text = t
+	if sim.phase == "day":
+		_refresh_day_panel()
 	var help := ""
 	match sim.phase:
 		"day":

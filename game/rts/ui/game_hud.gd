@@ -17,13 +17,14 @@ const FEED_W := 380.0
 const FEED_SECONDS := 9.0
 const LOG_MAX := 200
 
-const BG := Color("#23201c")
-const BG_DEEP := Color("#171512")
-const EDGE := Color("#5a5248")
-const EDGE_DARK := Color("#0d0c0b")
-const TEXT := Color("#efe8d2")
-const DIM := Color("#a39a8a")
-const AMBER := Color("#ffd23a")
+const BG := UiSkin.METAL
+const BG_DEEP := Color("#121416")
+const EDGE := UiSkin.EDGE
+const EDGE_DARK := UiSkin.OUTLINE
+const TEXT := Color("#e4e9ec")
+const DIM := Color("#8b959d")
+const AMBER := UiSkin.AMBER
+const INK_DARK := Color("#16191c")
 const RED := Color("#e0553a")
 const GREEN := Color("#86c46f")
 
@@ -52,6 +53,7 @@ var overlay: PanelContainer
 var overlay_text: RichTextLabel
 
 var _theme: Theme
+var _caps: FontVariation
 var _font: FontFile
 var _top: Dictionary = {}        # name -> Label
 var _beacon_bar: ProgressBar
@@ -87,6 +89,10 @@ func _init(p_game: Node) -> void:
 	_font.antialiasing = TextServer.FONT_ANTIALIASING_NONE
 	_font.hinting = TextServer.HINTING_NORMAL
 	_font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+	_caps = FontVariation.new()
+	_caps.base_font = _font
+	_caps.spacing_glyph = 1
+	_caps.variation_embolden = 0.4
 	_theme = _make_theme()
 	_pawns = PawnAtlas.build()
 	var root := Control.new()
@@ -114,38 +120,55 @@ func _init(p_game: Node) -> void:
 
 # --- Theme ---------------------------------------------------------------------
 
-func _box(bg: Color, edge: Color, margin: int = 4) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = edge
-	sb.set_border_width_all(1)
-	sb.set_content_margin_all(margin)
-	# A dark line outside the light edge: the double outline of the sprites.
-	sb.shadow_color = EDGE_DARK
-	sb.shadow_size = 1
+## A plate from the skin, with its own content margin.
+func _box(bg: Color, edge: Color, margin: int = 4) -> StyleBox:
+	if bg.a == 0.0:
+		var empty := StyleBoxEmpty.new()
+		empty.set_content_margin_all(margin)
+		return empty
+	var sb := UiSkin.plate(Color(bg, 1.0), edge, 4 if margin >= 4 else 2, edge == AMBER).duplicate() as StyleBoxTexture
+	sb.modulate_color = Color(1, 1, 1, bg.a)
+	sb.set_content_margin_all(maxf(margin, 4))
 	return sb
+
+
+## A section header: dark spaced capitals on an amber tab.
+func _header(text: String) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_stylebox_override("normal", UiSkin.tab())
+	l.add_theme_color_override("font_color", INK_DARK)
+	l.add_theme_font_override("font", _caps)
+	l.add_theme_font_size_override("font_size", 8)
+	l.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return l
+
+
+## A recessed readout slot holding the given controls in a row.
+func _readout(items: Array) -> PanelContainer:
+	var p := PanelContainer.new()
+	p.add_theme_stylebox_override("panel", UiSkin.slot())
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 3)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for it: Control in items:
+		row.add_child(it)
+	p.add_child(row)
+	return p
 
 
 func _make_theme() -> Theme:
 	var t := Theme.new()
 	t.default_font = _font
 	t.default_font_size = 10
-	t.set_stylebox("panel", "PanelContainer", _box(Color(BG, 0.95), EDGE, 5))
-	t.set_stylebox("panel", "Panel", _box(Color(BG, 0.95), EDGE, 0))
-	var states := {
-		"normal": [Color("#34302b"), EDGE],
-		"hover": [Color("#403a33"), Color("#8a7f70")],
-		"pressed": [Color("#5a4824"), AMBER],
-		"hover_pressed": [Color("#66522a"), AMBER],
-		"disabled": [Color("#201d1a"), Color("#38332d")],
-		"focus": [Color(0, 0, 0, 0), Color(0, 0, 0, 0)],
-	}
-	for s: String in states:
-		var sb := _box(states[s][0], states[s][1], 3)
-		if s == "focus":
-			sb.shadow_size = 0
-			sb.set_border_width_all(0)
-		t.set_stylebox(s, "Button", sb)
+	t.set_stylebox("panel", "PanelContainer", _box(BG, EDGE, 6))
+	t.set_stylebox("panel", "Panel", UiSkin.plate(BG, EDGE, 4, false))
+	for st: String in ["normal", "hover", "pressed", "disabled"]:
+		t.set_stylebox(st, "Button", UiSkin.key(st))
+	t.set_stylebox("hover_pressed", "Button", UiSkin.key("pressed"))
+	t.set_stylebox("focus", "Button", StyleBoxEmpty.new())
 	t.set_color("font_color", "Button", TEXT)
 	t.set_color("font_hover_color", "Button", Color.WHITE)
 	t.set_color("font_pressed_color", "Button", Color("#fff3d6"))
@@ -153,17 +176,13 @@ func _make_theme() -> Theme:
 	t.set_color("font_disabled_color", "Button", Color("#6a645a"))
 	t.set_color("font_color", "Label", TEXT)
 	t.set_color("default_color", "RichTextLabel", TEXT)
-	t.set_stylebox("panel", "TooltipPanel", _box(BG_DEEP, AMBER, 4))
+	t.set_stylebox("panel", "TooltipPanel", _box(BG_DEEP, EDGE, 5))
 	t.set_color("font_color", "TooltipLabel", TEXT)
 	t.set_font_size("font_size", "TooltipLabel", 10)
 	var bar_bg := StyleBoxFlat.new()
-	bar_bg.bg_color = BG_DEEP
-	bar_bg.border_color = EDGE_DARK
-	bar_bg.set_border_width_all(1)
+	bar_bg.bg_color = Color("#050607")
 	t.set_stylebox("background", "ProgressBar", bar_bg)
-	var bar_fill := StyleBoxFlat.new()
-	bar_fill.bg_color = AMBER
-	t.set_stylebox("fill", "ProgressBar", bar_fill)
+	t.set_stylebox("fill", "ProgressBar", UiSkin.gauge_fill(AMBER))
 	var scroll := StyleBoxFlat.new()
 	scroll.bg_color = BG_DEEP
 	t.set_stylebox("scroll", "VScrollBar", scroll)
@@ -198,9 +217,7 @@ func _bar(color: Color, width: float) -> ProgressBar:
 	b.show_percentage = false
 	b.custom_minimum_size = Vector2(width, 7)
 	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	var fill := StyleBoxFlat.new()
-	fill.bg_color = color
-	b.add_theme_stylebox_override("fill", fill)
+	b.add_theme_stylebox_override("fill", UiSkin.gauge_fill(color))
 	b.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return b
 
@@ -213,60 +230,55 @@ func _build_top(root: Control) -> void:
 	panel.size = Vector2(W, TOP)
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(panel)
+	_accent(root, TOP - 1)
 	var row := HBoxContainer.new()
-	row.position = Vector2(5, 2)
-	row.size = Vector2(W - 10, TOP - 4)
-	row.add_theme_constant_override("separation", 4)
+	row.position = Vector2(4, 2)
+	row.size = Vector2(W - 8, TOP - 4)
+	row.add_theme_constant_override("separation", 3)
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(row)
-	row.add_child(_icon("beacon"))
 	_beacon_bar = _bar(AMBER, 44)
-	row.add_child(_beacon_bar)
 	_top["beacon"] = _label("")
-	row.add_child(_top["beacon"])
-	row.add_child(_sep())
-	row.add_child(_icon("night"))
+	row.add_child(_readout([_icon("beacon"), _beacon_bar, _top["beacon"]]))
 	_top["night"] = _label("")
-	row.add_child(_top["night"])
-	row.add_child(_sep())
-	row.add_child(_icon("scrap"))
+	row.add_child(_readout([_icon("night"), _top["night"]]))
 	_top["scrap"] = _label("", AMBER)
-	row.add_child(_top["scrap"])
-	row.add_child(_sep())
-	row.add_child(_icon("power"))
+	row.add_child(_readout([_icon("scrap"), _top["scrap"]]))
 	_top["power"] = _label("")
-	row.add_child(_top["power"])
-	row.add_child(_icon("crew"))
 	_top["crew"] = _label("")
-	row.add_child(_top["crew"])
-	row.add_child(_sep())
+	row.add_child(_readout([_icon("power"), _top["power"], _icon("crew"), _top["crew"]]))
 	_top["weather_icon"] = _icon("moon")
-	row.add_child(_top["weather_icon"])
 	_top["weather"] = _label("")
-	row.add_child(_top["weather"])
+	row.add_child(_readout([_top["weather_icon"], _top["weather"]]))
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(spacer)
 	# Night only: the swarm, kills and the keeper.
-	var night := HBoxContainer.new()
-	night.add_theme_constant_override("separation", 4)
-	night.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	night.add_child(_icon("alien"))
 	_top["aliens"] = _label("")
-	night.add_child(_top["aliens"])
-	night.add_child(_icon("skull"))
 	_top["kills"] = _label("")
-	night.add_child(_top["kills"])
-	night.add_child(_icon("heart"))
-	_keeper_bar = _bar(Color("#5aa0e0"), 30)
-	night.add_child(_keeper_bar)
+	_keeper_bar = _bar(UiSkin.CYAN, 30)
 	_top["keeper"] = _label("", DIM, 9)
-	night.add_child(_top["keeper"])
+	var night := HBoxContainer.new()
+	night.add_theme_constant_override("separation", 3)
+	night.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	night.add_child(_readout([_icon("alien"), _top["aliens"], _icon("skull"), _top["kills"]]))
+	night.add_child(_readout([_icon("heart"), _keeper_bar, _top["keeper"]]))
 	row.add_child(night)
 	_night_group = night
 	row.add_child(_small_button("log", "Message log (L)", toggle_log))
 	row.add_child(_small_button("help", "How to play (H)", toggle_help))
+
+
+## A thin amber line along a bar's inner edge, brighter at the ends.
+func _accent(root: Control, y: float) -> void:
+	for spec: Array in [[0.0, W, 0.25], [0.0, 40.0, 0.9], [W - 40.0, 40.0, 0.9]]:
+		var line := ColorRect.new()
+		line.color = Color(AMBER, spec[2])
+		line.position = Vector2(spec[0], y)
+		line.size = Vector2(spec[1], 1)
+		line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		root.add_child(line)
 
 
 func _sep() -> Control:
@@ -297,6 +309,7 @@ func _build_bottom(root: Control) -> void:
 	panel.size = Vector2(W, BOTTOM)
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(panel)
+	_accent(root, H - BOTTOM)
 	var row := HBoxContainer.new()
 	row.position = Vector2(4, H - BOTTOM + 4)
 	row.add_theme_constant_override("separation", 3)
@@ -320,10 +333,15 @@ func _build_bottom(root: Control) -> void:
 	_start = Button.new()
 	_start.focus_mode = Control.FOCUS_NONE
 	_start.icon = UiIcons.get_icon("night")
-	_start.custom_minimum_size = Vector2(108, 34)
-	_start.position = Vector2(W - 112, H - BOTTOM + 4)
+	_start.custom_minimum_size = Vector2(146, 34)
+	_start.position = Vector2(W - 150, H - BOTTOM + 4)
 	_start.tooltip_text = "Start the night (Enter)"
 	_start.add_theme_color_override("font_color", AMBER)
+	_start.add_theme_color_override("font_hover_color", Color.WHITE)
+	_start.add_theme_stylebox_override("normal", UiSkin.hazard(false))
+	_start.add_theme_stylebox_override("hover", UiSkin.hazard(true))
+	_start.add_theme_stylebox_override("pressed", UiSkin.hazard(true))
+	_start.add_theme_font_override("font", _caps)
 	_start.pressed.connect(func() -> void: game.sim._start_night())
 	root.add_child(_start)
 	_pause = Button.new()
@@ -397,7 +415,7 @@ func _build_log(root: Control) -> void:
 	_log.custom_minimum_size = _log.size
 	var box := VBoxContainer.new()
 	_log.add_child(box)
-	box.add_child(_label("MESSAGES", AMBER))
+	box.add_child(_header("MESSAGE LOG"))
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -452,7 +470,7 @@ func _build_day(root: Control) -> void:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 2)
 	_day.add_child(box)
-	_day_title = _label("", AMBER)
+	_day_title = _header("")
 	box.add_child(_day_title)
 	var wrow := HBoxContainer.new()
 	_day_weather_icon = _icon("moon")
@@ -473,7 +491,7 @@ func _build_day(root: Control) -> void:
 	_day_reason.custom_minimum_size = Vector2(160, 0)
 	box.add_child(_day_reason)
 	for section: Array in [["DEFENCES", false], ["KEEPER", true]]:
-		box.add_child(_label(section[0], AMBER, 9))
+		box.add_child(_header(section[0]))
 		var grid := GridContainer.new()
 		grid.columns = 2
 		grid.add_theme_constant_override("h_separation", 2)
@@ -524,7 +542,7 @@ func _refresh_day() -> void:
 	if not _day.visible:
 		return
 	var extra := roundi(HordeSim.WAVE_SIZE[sim.night - 1] * HordeSim.NOISE_PER_CACHE * sim.noise)
-	_day_title.text = "TONIGHT  %d%s" % [HordeSim.WAVE_SIZE[sim.night - 1] + extra, " + OVERLORD" if sim.night in HordeSim.BOSS_NIGHTS else " aliens"]
+	_day_title.text = "TONIGHT: %d%s" % [HordeSim.WAVE_SIZE[sim.night - 1] + extra, " + OVERLORD" if sim.night in HordeSim.BOSS_NIGHTS else " HOSTILES"]
 	_day_weather_icon.texture = UiIcons.get_icon(WEATHER_ICON.get(sim.weather, "moon"))
 	_day_weather.text = sim.weather_text()
 	for c: Node in _day_rows.get_children():
@@ -696,7 +714,7 @@ func _build_help() -> PanelContainer:
 	var box := VBoxContainer.new()
 	panel.add_child(box)
 	var head := HBoxContainer.new()
-	head.add_child(_label("MANUAL", AMBER, 11))
+	head.add_child(_header("FIELD MANUAL"))
 	var sp := Control.new()
 	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(sp)
@@ -788,14 +806,16 @@ func _build_title(root: Control) -> void:
 	_title_box.custom_minimum_size = Vector2(240, 0)
 	_title_box.add_theme_constant_override("separation", 6)
 	title_screen.add_child(_title_box)
-	var name := _label("GRAYWELL", AMBER, 22)
+	var name := _label("GRAYWELL", AMBER, 26)
+	name.add_theme_font_override("font", _caps)
 	name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_title_box.add_child(name)
-	var sub := _label("Hold the beacon for 8 nights", DIM, 10)
+	var sub := _label("RELAY BEACON 7  ·  HOLD FOR 8 NIGHTS", DIM, 9)
+	sub.add_theme_font_override("font", _caps)
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_title_box.add_child(sub)
 	_title_box.add_child(Control.new())
-	_title_box.add_child(_label("MAP", AMBER, 9))
+	_title_box.add_child(_header("SELECT MAP"))
 	var maps := HBoxContainer.new()
 	maps.add_theme_constant_override("separation", 4)
 	var group := ButtonGroup.new()
@@ -975,7 +995,7 @@ func refresh() -> void:
 		b.visible = night
 		b.button_pressed = game.ability == a
 	_start.visible = day
-	_start.text = "Start night %d" % sim.night
+	_start.text = "START NIGHT %d" % sim.night
 	_pause.visible = night
 	_speed.visible = night
 	_pause.modulate = AMBER if game._paused else Color.WHITE
@@ -993,7 +1013,8 @@ func tick(delta: float) -> void:
 	_beacon_bar.value = maxi(0, sim.beacon_hp)
 	_top["beacon"].text = str(maxi(0, sim.beacon_hp))
 	var left := HordeSim.NIGHTS - sim.night + (0 if sim.phase == "night" else 1)
-	_top["night"].text = "Night %d/%d · ship in %d" % [sim.night, HordeSim.NIGHTS, left]
+	_top["night"].text = "NIGHT %d/%d" % [sim.night, HordeSim.NIGHTS]
+	_top["night"].tooltip_text = "The ship lands in %d night%s" % [left, "" if left == 1 else "s"]
 	_top["scrap"].text = str(floori(sim.scrap))
 	var use := sim.power_use()
 	var supply := sim.power_supply()

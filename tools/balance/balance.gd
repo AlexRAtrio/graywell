@@ -1,4 +1,6 @@
 extends SceneTree
+
+var _map := "plateau"
 ## Headless balance runs: plays whole campaigns of HordeSim with simple
 ## build strategies and prints a line per night. No window, no scene.
 ##
@@ -28,6 +30,7 @@ func _initialize() -> void:
 			args[kv[0]] = kv[1]
 	var nights := int(args["nights"])
 	_trace = args.get("trace", "0") == "1"
+	_map = args.get("map", "plateau")
 	for bot: String in String(args["bots"]).split(","):
 		for seed: int in range(int(args["seeds"])):
 			_campaign(bot, seed, nights)
@@ -36,7 +39,10 @@ func _initialize() -> void:
 
 func _campaign(bot: String, seed: int, nights: int) -> void:
 	var map := ColonyMap.new()
-	map.generate(HordeSim.MAP_W, HordeSim.MAP_H, 11)
+	if _map == "city":
+		map.generate_city(HordeSim.MAP_W, HordeSim.MAP_H, 23)
+	else:
+		map.generate(HordeSim.MAP_W, HordeSim.MAP_H, 11)
 	var sim := HordeSim.new()
 	sim.setup(map.grid, map.beacon, 1000 + seed, map.water_cells, map.bridge_cells)
 	var rng := RandomNumberGenerator.new()

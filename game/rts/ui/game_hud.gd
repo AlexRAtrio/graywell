@@ -101,9 +101,15 @@ func _init(p_game: Node) -> void:
 	_build_log(root)
 	_build_tip(root)
 	help = _build_help()
+	help.visible = false
 	root.add_child(help)
 	overlay = _build_overlay()
 	root.add_child(overlay)
+	coach = Coach.new(game, self)
+	root.add_child(coach)
+	_build_title(root)
+	help.move_to_front()
+	overlay.move_to_front()
 
 
 # --- Theme ---------------------------------------------------------------------
@@ -679,39 +685,219 @@ func _draw_mind() -> void:
 
 # --- Help, title and end cards ---------------------------------------------
 
+## The manual: topics down the left, the page on the right.
 func _build_help() -> PanelContainer:
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _box(Color(BG_DEEP, 0.97), AMBER, 8))
-	panel.position = Vector2(60, TOP + 8)
-	panel.custom_minimum_size = Vector2(W - 120, H - TOP - BOTTOM - 16)
+	panel.add_theme_stylebox_override("panel", _box(Color(BG_DEEP, 0.97), AMBER, 6))
+	panel.position = Vector2(40, TOP + 6)
+	panel.custom_minimum_size = Vector2(W - 80, H - TOP - BOTTOM - 12)
 	panel.size = panel.custom_minimum_size
 	var box := VBoxContainer.new()
 	panel.add_child(box)
 	var head := HBoxContainer.new()
-	head.add_child(_label("HOW TO PLAY", AMBER, 11))
+	head.add_child(_label("MANUAL", AMBER, 11))
 	var sp := Control.new()
 	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(sp)
+	var tips := Button.new()
+	tips.text = "Show tips again"
+	tips.focus_mode = Control.FOCUS_NONE
+	tips.add_theme_font_size_override("font_size", 8)
+	tips.pressed.connect(func() -> void:
+		coach.reset()
+		say("Tips are back on; they show as things come up."))
+	head.add_child(tips)
 	var close := Button.new()
 	close.text = "Close (H)"
 	close.focus_mode = Control.FOCUS_NONE
 	close.pressed.connect(func() -> void: panel.visible = false)
 	head.add_child(close)
 	box.add_child(head)
+	var body := HBoxContainer.new()
+	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 6)
+	box.add_child(body)
+	var list := VBoxContainer.new()
+	list.add_theme_constant_override("separation", 1)
+	list.custom_minimum_size = Vector2(110, 0)
+	body.add_child(list)
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	box.add_child(scroll)
-	var text := RichTextLabel.new()
-	text.bbcode_enabled = true
-	text.fit_content = true
-	text.scroll_active = false
-	text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	text.add_theme_font_size_override("normal_font_size", 9)
-	text.add_theme_font_size_override("bold_font_size", 9)
-	text.text = HELP_TEXT
-	scroll.add_child(text)
+	body.add_child(scroll)
+	_page = RichTextLabel.new()
+	_page.bbcode_enabled = true
+	_page.fit_content = true
+	_page.scroll_active = false
+	_page.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_page.add_theme_font_size_override("normal_font_size", 9)
+	_page.add_theme_font_size_override("bold_font_size", 10)
+	scroll.add_child(_page)
+	var group := ButtonGroup.new()
+	for topic: String in MANUAL:
+		var b := Button.new()
+		b.text = topic
+		b.toggle_mode = true
+		b.button_group = group
+		b.focus_mode = Control.FOCUS_NONE
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.add_theme_font_size_override("font_size", 9)
+		b.pressed.connect(func() -> void:
+			_page.text = "[b][color=#ffd23a]%s[/color][/b]\n\n%s" % [topic.to_upper(), MANUAL[topic]]
+			scroll.scroll_vertical = 0)
+		list.add_child(b)
+		if list.get_child_count() == 1:
+			b.button_pressed = true
+			b.pressed.emit()
 	return panel
+
+
+var _page: RichTextLabel
+var coach: Coach
+
+
+# --- Title and lore ----------------------------------------------------------
+
+var title_screen: Control
+var _lore_i := 0
+var _lore_text: RichTextLabel
+var _title_box: Control
+var _lore_box: Control
+var map_choice := 0
+
+const LORE := [
+	"[b]RELAY BEACON 7[/b]\n\nThe colony on Graywell was meant to last a hundred years. It lasted nine. When the hives under the hills woke, the evacuation took everyone it could carry and left the beacon behind to guide the last ship home.",
+	"You are its keeper. One rifle, a few crates of scrap, and a beacon that sings to the sky every second of every night.\n\nThe swarm hears it too.",
+	"They come at dark, from the edges of the map, by the thousand. They are not mindless: they feel fear, they learn where they die, and they come back smarter.\n\n[color=#ffd23a]The ship lands after the eighth night. Keep the beacon lit until then.[/color]",
+]
+
+
+func _build_title(root: Control) -> void:
+	title_screen = Control.new()
+	title_screen.size = Vector2(W, H)
+	root.add_child(title_screen)
+	var bg := ColorRect.new()
+	bg.color = Color(0.03, 0.035, 0.05, 0.92)
+	bg.size = Vector2(W, H)
+	title_screen.add_child(bg)
+	# The menu.
+	_title_box = VBoxContainer.new()
+	_title_box.position = Vector2(200, 70)
+	_title_box.custom_minimum_size = Vector2(240, 0)
+	_title_box.add_theme_constant_override("separation", 6)
+	title_screen.add_child(_title_box)
+	var name := _label("GRAYWELL", AMBER, 22)
+	name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_title_box.add_child(name)
+	var sub := _label("Hold the beacon for 8 nights", DIM, 10)
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_title_box.add_child(sub)
+	_title_box.add_child(Control.new())
+	_title_box.add_child(_label("MAP", AMBER, 9))
+	var maps := HBoxContainer.new()
+	maps.add_theme_constant_override("separation", 4)
+	var group := ButtonGroup.new()
+	for k: int in range(game.MAPS.size()):
+		var b := Button.new()
+		b.text = game.MAPS[k]["name"]
+		b.tooltip_text = game.MAPS[k]["blurb"]
+		b.toggle_mode = true
+		b.button_group = group
+		b.button_pressed = k == map_choice
+		b.focus_mode = Control.FOCUS_NONE
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.pressed.connect(func() -> void:
+			map_choice = k
+			_map_blurb.text = game.MAPS[k]["blurb"])
+		maps.add_child(b)
+	_title_box.add_child(maps)
+	_map_blurb = _label(game.MAPS[map_choice]["blurb"], DIM, 9)
+	_map_blurb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_map_blurb.custom_minimum_size = Vector2(240, 26)
+	_title_box.add_child(_map_blurb)
+	var begin := Button.new()
+	begin.text = "Begin"
+	begin.focus_mode = Control.FOCUS_NONE
+	begin.add_theme_color_override("font_color", AMBER)
+	begin.add_theme_font_size_override("font_size", 12)
+	begin.pressed.connect(_start_lore)
+	_title_box.add_child(begin)
+	var manual := Button.new()
+	manual.text = "Manual"
+	manual.focus_mode = Control.FOCUS_NONE
+	manual.pressed.connect(func() -> void:
+		help.visible = true
+		help.move_to_front())
+	_title_box.add_child(manual)
+	# The lore slides.
+	_lore_box = PanelContainer.new()
+	_lore_box.add_theme_stylebox_override("panel", _box(Color(BG_DEEP, 0.0), Color(0, 0, 0, 0), 0))
+	_lore_box.position = Vector2(150, 90)
+	_lore_box.custom_minimum_size = Vector2(340, 0)
+	var lv := VBoxContainer.new()
+	lv.add_theme_constant_override("separation", 10)
+	_lore_box.add_child(lv)
+	_lore_text = RichTextLabel.new()
+	_lore_text.bbcode_enabled = true
+	_lore_text.fit_content = true
+	_lore_text.scroll_active = false
+	_lore_text.custom_minimum_size = Vector2(340, 0)
+	_lore_text.add_theme_font_size_override("normal_font_size", 11)
+	_lore_text.add_theme_font_size_override("bold_font_size", 12)
+	lv.add_child(_lore_text)
+	var row := HBoxContainer.new()
+	var skip := Button.new()
+	skip.text = "Skip"
+	skip.focus_mode = Control.FOCUS_NONE
+	skip.pressed.connect(_finish_title)
+	row.add_child(skip)
+	var sp := Control.new()
+	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(sp)
+	var next := Button.new()
+	next.text = "Next"
+	next.focus_mode = Control.FOCUS_NONE
+	next.add_theme_color_override("font_color", AMBER)
+	next.pressed.connect(_next_lore)
+	row.add_child(next)
+	lv.add_child(row)
+	_lore_box.visible = false
+	title_screen.add_child(_lore_box)
+
+
+var _map_blurb: Label
+
+
+func show_title() -> void:
+	title_screen.visible = true
+	_title_box.visible = true
+	_lore_box.visible = false
+	overlay.visible = false
+
+
+func _start_lore() -> void:
+	game._sfx.play("click")
+	if game.map_index != map_choice:
+		game.map_index = map_choice
+		game._new_game()
+	_lore_i = -1
+	_title_box.visible = false
+	_lore_box.visible = true
+	_next_lore()
+
+
+func _next_lore() -> void:
+	_lore_i += 1
+	if _lore_i >= LORE.size():
+		_finish_title()
+		return
+	_lore_text.text = LORE[_lore_i]
+
+
+func _finish_title() -> void:
+	title_screen.visible = false
+	game._sfx.play("click")
 
 
 func _build_overlay() -> PanelContainer:
@@ -742,6 +928,32 @@ func show_overlay(bbcode: String) -> void:
 	help.visible = false
 	overlay.reset_size()
 	overlay.position = ((Vector2(W, H) - overlay.size) / 2.0).round()
+
+
+# --- Where things are, for the tips ------------------------------------------
+
+func tool_bar_rect() -> Rect2:
+	var a: Button = _tool_buttons["wall"]
+	var b: Button = _tool_buttons["crew"]
+	return Rect2(a.global_position, b.global_position + b.size - a.global_position)
+
+
+func tool_rect(t: String) -> Rect2:
+	var b: Button = _tool_buttons[t]
+	return Rect2(b.global_position, b.size)
+
+
+func start_rect() -> Rect2:
+	return Rect2(_start.global_position, _start.size)
+
+
+func day_rect() -> Rect2:
+	return Rect2(_day.global_position, _day.size)
+
+
+func top_rect(k: String) -> Rect2:
+	var l: Control = _top[k]
+	return Rect2(l.global_position, l.size)
 
 
 # --- Refresh -------------------------------------------------------------------
@@ -832,25 +1044,15 @@ func _hint_text() -> String:
 	return "N: new game"
 
 
-const HELP_TEXT := """[b]HOLD THE BEACON FOR 8 NIGHTS[/b]
-A rescue ship is coming, guided by your beacon, and lands after the eighth night. Every night an alien swarm walks in from the map edges and heads for the beacon. Each one that touches it takes 1 HP; at 0 you lose.
-
-[b]DAY[/b]  (time is stopped)
-[color=#ff9a80]Red markers[/color] show where tonight's swarm comes from, the [color=#ff9a80]red line[/color] the route it will walk. Watch it bend as you build, and lead it past your guns. The [color=#ffd23a]Tonight[/color] panel shows who's coming, the weather, and sells upgrades.
-[b]1[/b] Wall (2)  [b]2[/b] Gun pit (40)  [b]3[/b] Catapult (60)  [b]4[/b] MG bunker (70, 2 power)  [b]5[/b] Floodlight (40, 2 power)  [b]6[/b] Mine (15)  [b]9[/b] Generator (60, +6 power)  [b]7[/b] Repair  [b]8[/b] Sell  [b]0[/b] Crew
-Hover a tool for what it does. Left-click places, hold and drag for a line. The beacon gives 4 power; unpowered buildings (red !) do nothing.
-[b]Scavenging:[/b] crates of scrap (brown) and stranded survivors (blue, waving) appear each day. Walk the keeper over them (right-click). Crates make noise: more aliens that night. Survivors become crew: man a gun (fires 60% faster) or repair at night.
-
-[b]NIGHT[/b]
-Guns and your keeper (blue) fire on their own. Kills pay scrap and frighten nearby aliens; frightened ones turn pale and run.
-Abilities: [b]1[/b] Flare (lights and scares an area)  [b]2[/b] Charge (dash through them)  [b]3[/b] Fix (repairs buildings near the keeper). Left-click uses, right-click moves the keeper. [b]Space[/b] pauses, [b]F[/b] speed 1-2-4-8x.
-The keeper can be hurt; at 0 they go down for 8 s.
-
-[b]THE SWARM[/b]  [color=#b8c98f]drone[/color] (the mass)  [color=#a07cc0]crusher[/color] (tough, smashes walls)  [color=#d8e03a]spitter[/color] (spits at buildings from 5 tiles: generators first)  [color=#e0409a]overseer[/color] (steadies those round it: kill it first)  [color=#ff9a2a]bloater[/color] (from night 2: bursts against walls). On nights 4 and 8 the [color=#e0553a]overlord[/color]: it never panics and rallies the others. Kill it and the swarm breaks.
-It sends [color=#e8e08a]scouts[/color] (pale yellow), guesses where your guns are from where it dies, and those who get away tell the rest: next night it knows more (red on the map by day) and changes its makeup to answer your build. From night 2 warbands mass out of range ("massing") and charge together, one may feint, and the swarm shifts toward the side where it loses fewest. A slaughter can make survivors [color=#e07a6a]furious[/color] instead of afraid.
-
-[b]HOW THEY THINK[/b]  Each alien has a stance (how safe it feels) and a comfort zone. About once a second it weighs four moves: push on, take the careful route, hold back in the dark, or charge, and picks the most useful one that keeps it feeling as safe as it likes. Shaken aliens hang back, steady ones push, ones that feel too safe charge. Point at an alien at night to see its mind.
-
-[b]WEATHER AND BRIDGES[/b]  Fog: guns reach a third less and lights dim, but the swarm sees little. Rain: the swarm is slowed, lights dim. Snow: everyone is slowed and the river freezes, so it can cross anywhere. [b]B[/b] over a bridge blows it (20); whoever is on it drowns. Rebuild by day with Repair (60).
-
-[b]Camera[/b]: WASD or arrows, mouse wheel to zoom, middle-drag to pan.  [b]L[/b]: message log  [b]H[/b]: this card  [b]N[/b]: new game"""
+const MANUAL := {
+	"The goal": "A rescue ship lands after the [b]eighth night[/b], guided by your beacon. Each night the swarm walks in from the map edges and heads for the beacon. Every alien that touches it takes 1 of its 100 HP; at 0 you lose.\n\nBy day time is stopped: build, scavenge and buy upgrades, then start the night (Enter).",
+	"Building": "Pick a tool from the bar (keys 1-0) and left-click the map. Hold and drag to build a line.\n\n[b]Wall[/b] (2): blocks the way. The swarm walks round, or breaks through if the detour is long.\n[b]Gun pit[/b] (40): shoots anything in its circle.\n[b]Catapult[/b] (60): lobs a boulder into the thickest crowd far away; can't hit close.\n[b]MG bunker[/b] (70): a hail of fire at short range. Needs power.\n[b]Floodlight[/b] (40): lights the ground. Guns always hit in its light, and aliens in it keep getting frightened. Needs power.\n[b]Mine[/b] (15): hidden, blows up the first alien on it.\n[b]Generator[/b] (60): +6 power.\n[b]Repair[/b] and [b]Sell[/b]: fix a damaged building, or get scrap back.\n\nThe [color=#ff9a80]red line[/color] shows the route tonight's swarm will take. It bends as you build: lead it past your guns.",
+	"Power": "The beacon gives 4 power, each generator 6. Floodlights and MG bunkers use 2 each. When you use more than you have, the ones furthest from the beacon go dark (red ! over them) and do nothing. Spitters go for generators first.",
+	"Light and aim": "In the dark your guns hit about 7 shots in 10. Inside a floodlight, a flare or the beacon's glow they hit every time. Catapults lob into a flare's glow before anywhere else, so a flare is how you say [i]shoot here[/i].",
+	"Keeper and crew": "Your keeper (blue) shoots on their own. Right-click to walk them somewhere. At night, keys 1-3 choose an ability and left-click uses it:\n[b]Flare[/b]: lights an area and frightens everyone in it.\n[b]Charge[/b]: a dash that bowls aliens over.\n[b]Fix[/b]: repairs buildings round the keeper.\nIf the keeper's health runs out they go down for 8 s.\n\n[b]Scavenging:[/b] by day, crates of scrap (brown) and stranded survivors (blue, waving) appear. Walk the keeper over them. Crates are noisy: more aliens come that night.\n[b]Crew:[/b] each survivor is crew. The Crew tool (0) on a gun mans it: it fires 60% faster, but the gunner dies if the gun falls. Spare crew repair at night.",
+	"Upgrades": "Bought by day in the Tonight panel.\n[b]Defences:[/b] gun range, fire rate, wall health, catapult reload.\n[b]Keeper and crew:[/b] rifle (faster, further), boots (speed), armour (health), crew morale (gunners and repairs faster).",
+	"The swarm": "[color=#b8c98f]Drone[/color]: the mass. Weak, scared easily.\n[color=#a07cc0]Crusher[/color]: armoured, smashes walls.\n[color=#d8e03a]Spitter[/color]: spits at buildings from 5 tiles, generators first.\n[color=#e0409a]Overseer[/color]: steadies the aliens round it. Kill it first.\n[color=#ff9a2a]Bloater[/color]: from night 2, bursts against walls.\n[color=#e8e08a]Scouts[/color] (pale yellow) run ahead to find your guns and go home to report.\n\n[color=#e0553a]The OVERLORD[/color] comes on nights 4 and 8: huge, never panics, tears through walls, and roars every 14 s so the swarm round it stops running and charges. Kill it and the swarm breaks.",
+	"How they think": "Every alien has a [b]nerve[/b] (how safe it feels) and a comfort zone. About once a second it weighs four moves: push on, take the careful route, hold back in the dark, or charge, and picks the most useful one that keeps it as safe as it likes. Danger it knows about, light and losses shake it; darkness, numbers, and seeing a building fall steady it. Point at an alien at night to see this.\n\nThe swarm [b]learns[/b]: it guesses where your guns are from where it dies, and those who get away tell the rest (red on the map by day). Old knowledge fades, so moving guns fools it. Each night it is bolder, and it changes its makeup to answer your defences.\n\nFrom night 2 warbands [b]mass[/b] out of range and charge together, and one may feint. From night 3 it won't trickle into a spot where it keeps dying: it waits at the edge for a crowd and rushes it, or goes round. A slaughter can make survivors [color=#e07a6a]furious[/color] instead of afraid.",
+	"Weather and bridges": "Each night has weather, shown in the top bar.\n[b]Fog[/b]: your guns reach a third less and lights dim, but the swarm sees little and guesses badly.\n[b]Rain[/b]: the swarm is slowed and lights dim.\n[b]Snow[/b]: everyone is slowed and the river freezes, so it can be crossed anywhere.\n\n[b]B[/b] over a bridge blows it up (20 scrap): whatever is on it drowns. Rebuild it by day with Repair (60).",
+	"Controls": "[b]WASD[/b] or arrows: move the camera. Mouse wheel: zoom. Middle-drag: pan.\n[b]1-0[/b]: tools by day, abilities (1-3) at night.\n[b]Enter[/b]: start the night.  [b]Space[/b]: pause.  [b]F[/b]: speed 1-2-4-8x.\n[b]B[/b]: blow the bridge under the cursor.\n[b]L[/b]: message log.  [b]H[/b]: this manual.  [b]N[/b]: new game.",
+}

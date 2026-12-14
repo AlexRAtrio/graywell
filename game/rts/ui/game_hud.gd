@@ -38,7 +38,7 @@ const TOOLS := [
 	["generator", "9", "generator", "Generator", "6 power for floodlights and MG bunkers. Spitters go for these first."],
 	["repair", "7", "repair", "Repair", "Restores a damaged building (price by the cursor). On a blown bridge: rebuild it (60)."],
 	["sell", "8", "sell", "Sell", "Scrap back for a building, scaled by its health. On a bridge: blow it up (20)."],
-	["crew", "0", "crew", "Crew", "Click a gun or catapult to put one of your rescued crew on it: it fires 60% faster. Crew not posted repair at night."],
+	["crew", "0", "crew", "Crew", "Click a gun or catapult to post one of your crew there: it fires 60% faster. Click a crate, wreck or nest to send them out (they may not come back). Spare crew repair at night."],
 ]
 const ABILITIES := [
 	["flare", "1", "flare", "Flare", "Lights an area for a few seconds and frightens everyone in it."],
@@ -51,7 +51,7 @@ var game: Node
 var help: PanelContainer
 var overlay: PanelContainer
 var overlay_text: RichTextLabel
-var _overlay_buttons: HBoxContainer
+var _overlay_buttons: VBoxContainer
 var menu: PanelContainer
 var _menu_main: VBoxContainer
 var _menu_settings: VBoxContainer
@@ -259,6 +259,11 @@ func _build_top(root: Control) -> void:
 	_top["power"] = _label("")
 	_top["crew"] = _label("")
 	row.add_child(_readout([_icon("power"), _top["power"], _icon("crew"), _top["crew"]]))
+	_top["hours"] = _label("", AMBER)
+	_top["hours_box"] = _readout([_icon("sun"), _top["hours"]])
+	_top["hours_box"].tooltip_text = "Daylight left. Walking uses it; building doesn't."
+	_top["hours_box"].mouse_filter = Control.MOUSE_FILTER_PASS
+	row.add_child(_top["hours_box"])
 	_top["weather_icon"] = _icon("moon")
 	_top["weather"] = _label("")
 	row.add_child(_readout([_top["weather_icon"], _top["weather"]]))
@@ -995,9 +1000,9 @@ func _build_overlay() -> PanelContainer:
 	overlay_text.add_theme_font_size_override("bold_font_size", 10)
 	overlay_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	col.add_child(overlay_text)
-	_overlay_buttons = HBoxContainer.new()
+	_overlay_buttons = VBoxContainer.new()
 	_overlay_buttons.alignment = BoxContainer.ALIGNMENT_CENTER
-	_overlay_buttons.add_theme_constant_override("separation", 6)
+	_overlay_buttons.add_theme_constant_override("separation", 3)
 	col.add_child(_overlay_buttons)
 	panel.visible = false
 	# With no buttons, a click anywhere closes it.
@@ -1008,7 +1013,7 @@ func _build_overlay() -> PanelContainer:
 
 
 ## A message in the middle of the screen; `buttons` is [[label, Callable], ...].
-func show_overlay(bbcode: String, buttons: Array = []) -> void:
+func show_overlay(bbcode: String, buttons: Array = [], _card: bool = false) -> void:
 	overlay_text.text = "[center]%s[/center]" % bbcode
 	for c: Node in _overlay_buttons.get_children():
 		_overlay_buttons.remove_child(c)
@@ -1245,11 +1250,15 @@ func tick(delta: float) -> void:
 	var supply := sim.power_supply()
 	_top["power"].text = "%d/%d" % [use, supply]
 	_top["power"].add_theme_color_override("font_color", RED if use > supply else TEXT)
-	_top["crew"].text = "%d" % sim.crew if sim.manned.is_empty() else "%d (%d on guns)" % [sim.crew, sim.manned.size()]
+	var busy := sim.manned.size() + sim.expeditions.size()
+	_top["crew"].text = "%d" % sim.crew if busy == 0 else "%d (%d free)" % [sim.crew, sim.crew_free()]
 	_top["weather_icon"].texture = UiIcons.get_icon(WEATHER_ICON.get(sim.weather, "moon"))
 	_top["weather"].text = String(sim.weather).capitalize() + ("" if sim.phase == "night" else " tonight")
 	var night := sim.phase == "night"
 	_night_group.visible = night
+	_top["hours_box"].visible = sim.phase == "day"
+	_top["hours"].text = "%.1f h" % sim.day_hours
+	_top["hours"].add_theme_color_override("font_color", RED if sim.day_hours < 1.0 else AMBER)
 	if night:
 		_top["aliens"].text = "%d" % sim.n + ("  +%d" % sim.to_spawn if sim.to_spawn > 0 else "")
 		_top["kills"].text = str(sim.kills)
@@ -1295,7 +1304,7 @@ const MANUAL := {
 	"Building": "Pick a tool from the bar (keys 1-0) and left-click the map. Hold and drag to build a line.\n\n[b]Wall[/b] (2): blocks the way. The swarm walks round, or breaks through if the detour is long.\n[b]Gun pit[/b] (40): shoots anything in its circle.\n[b]Catapult[/b] (60): lobs a boulder into the thickest crowd far away; can't hit close.\n[b]MG bunker[/b] (70): a hail of fire at short range. Needs power.\n[b]Floodlight[/b] (40): lights the ground. Guns always hit in its light, and aliens in it keep getting frightened. Needs power.\n[b]Mine[/b] (15): hidden, blows up the first alien on it.\n[b]Generator[/b] (60): +6 power.\n[b]Repair[/b] and [b]Sell[/b]: fix a damaged building, or get scrap back.\n\nThe [color=#ff9a80]red line[/color] shows the route tonight's swarm will take. It bends as you build: lead it past your guns.",
 	"Power": "The beacon gives 4 power, each generator 6. Floodlights and MG bunkers use 2 each. When you use more than you have, the ones furthest from the beacon go dark (red ! over them) and do nothing. Spitters go for generators first.",
 	"Light and aim": "In the dark your guns hit about 7 shots in 10. Inside a floodlight, a flare or the beacon's glow they hit every time. Catapults lob into a flare's glow before anywhere else, so a flare is how you say [i]shoot here[/i].",
-	"Keeper and crew": "Your keeper (blue) shoots on their own. Right-click to walk them somewhere. At night, keys 1-3 choose an ability and left-click uses it:\n[b]Flare[/b]: lights an area and frightens everyone in it.\n[b]Charge[/b]: a dash that bowls aliens over.\n[b]Fix[/b]: repairs buildings round the keeper.\nIf the keeper's health runs out they go down for 8 s.\n\n[b]Scavenging:[/b] by day, crates of scrap (brown) and stranded survivors (blue, waving) appear. Walk the keeper over them. Crates are noisy: more aliens come that night.\n[b]Crew:[/b] each survivor is crew. Each has a name. The Crew tool (0) on a gun or catapult posts one there: it fires 60% faster, but they die if it falls. Spare crew repair at night.",
+	"Keeper and crew": "Your keeper (blue) shoots on their own. Right-click to walk them somewhere. At night, keys 1-3 choose an ability and left-click uses it:\n[b]Flare[/b]: lights an area and frightens everyone in it.\n[b]Charge[/b]: a dash that bowls aliens over.\n[b]Fix[/b]: repairs buildings round the keeper.\nIf the keeper's health runs out they go down for 8 s.\n\n[b]The day[/b] has 12 hours of daylight. Building is free, but walking uses daylight (the keeper is quick by day). Out on the map: crates of scrap (noisy: more aliens that night), stranded survivors (blue, waving), a [b]wreck[/b] (2 h to salvage: a free upgrade) and from day 2 [b]nests[/b] (2 h to burn: 15% fewer aliens tonight). Each dawn brings an event with a choice.\n[b]Crew:[/b] each survivor is crew. Each has a name. The Crew tool (0) on a gun or catapult posts one there: it fires 60% faster, but they die if it falls. On a crate, wreck or nest it sends one out instead: no daylight used, but they may not come back (the risk shows by the cursor). Spare crew repair at night.",
 	"Upgrades": "Bought by day in the Tonight panel.\n[b]Defences:[/b] gun range, fire rate, wall health, catapult reload.\n[b]Keeper and crew:[/b] rifle (faster, further), boots (speed), armour (health), crew morale (gunners and repairs faster).",
 	"The swarm": "[color=#b8c98f]Drone[/color]: the mass. Weak, scared easily.\n[color=#a07cc0]Crusher[/color]: armoured, smashes walls.\n[color=#d8e03a]Spitter[/color]: spits at buildings from 5 tiles, generators first.\n[color=#e0409a]Overseer[/color]: steadies the aliens round it. Kill it first.\n[color=#ff9a2a]Bloater[/color]: from night 2, bursts against walls.\n[color=#e8e08a]Scouts[/color] (pale yellow) run ahead to find your guns and go home to report.\n\n[color=#e0553a]The OVERLORD[/color] comes on nights 4 and 8: huge, never panics, tears through walls, and roars every 14 s so the swarm round it stops running and charges. Kill it and the swarm breaks.",
 	"How they think": "Every alien has a [b]nerve[/b] (how safe it feels) and a comfort zone. About once a second it weighs four moves: push on, take the careful route, hold back in the dark, or charge, and picks the most useful one that keeps it as safe as it likes. Danger it knows about, light and losses shake it; darkness, numbers, and seeing a building fall steady it. Point at an alien at night to see this.\n\nThe swarm [b]learns[/b]: it guesses where your guns are from where it dies, and those who get away tell the rest (red on the map by day). Old knowledge fades, so moving guns fools it. Each night it is bolder, and it changes its makeup to answer your defences.\n\nFrom night 2 warbands [b]mass[/b] out of range and charge together, and one may feint. From night 3 it won't trickle into a spot where it keeps dying: it waits at the edge for a crowd and rushes it, or goes round. A slaughter can make survivors [color=#e07a6a]furious[/color] instead of afraid.",

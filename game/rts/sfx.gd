@@ -22,7 +22,7 @@ func _ready() -> void:
 	_streams["hit"] = _noise_burst(0.04, 2500.0, 40.0, 0.3)
 	_streams["boom"] = _noise_burst(0.7, 180.0, 4.5, 1.0)
 	_streams["crash"] = _noise_burst(0.4, 500.0, 7.0, 0.8)
-	_streams["roar"] = _sweep(0.9, 140.0, 90.0, 0.6, true)
+	_streams["roar"] = _swarm_screech(1.1)
 	_streams["horn"] = _sweep(1.6, 220.0, 220.0, 0.5, false)
 	for k: int in range(POOL):
 		var p := AudioStreamPlayer.new()
@@ -78,6 +78,52 @@ func _sweep(seconds: float, f0: float, f1: float, gain: float, saw: bool) -> Aud
 		var wave := (phase * 2.0 - 1.0) if saw else (0.6 if phase < 0.5 else -0.6) + 0.4 * sin(phase * TAU * 2.0)
 		var env := minf(1.0, t * 12.0) * minf(1.0, (seconds - t) * 4.0)
 		data.encode_s16(i * 2, int(clampf(wave * env * gain, -1.0, 1.0) * 30000.0))
+	return _wav(data)
+
+
+## The swarm surging: many chittering voices. Noise through a few resonant
+## band-pass filters that drift down in pitch, each fluttered by a fast,
+## uneven tremolo (the clicking of mandibles), with a soft attack.
+func _swarm_screech(seconds: float) -> AudioStreamWAV:
+	var count := int(seconds * RATE)
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	var voices := 5
+	var low := PackedFloat32Array()
+	var band := PackedFloat32Array()
+	var f0 := PackedFloat32Array()
+	var rate := PackedFloat32Array()
+	var ph := PackedFloat32Array()
+	low.resize(voices)
+	band.resize(voices)
+	f0.resize(voices)
+	rate.resize(voices)
+	ph.resize(voices)
+	for v: int in range(voices):
+		f0[v] = _rng.randf_range(700.0, 1600.0)
+		rate[v] = _rng.randf_range(18.0, 34.0)
+		ph[v] = _rng.randf()
+	var q := 0.08   # narrow bands: a hiss with a voice in it
+	var buf := PackedFloat32Array()
+	buf.resize(count)
+	var peak := 0.0001
+	for i: int in range(count):
+		var t := float(i) / RATE
+		var mix := 0.0
+		for v: int in range(voices):
+			var f := f0[v] * (1.0 - 0.35 * t / seconds) * (1.0 + 0.04 * sin(t * 37.0 + v))
+			var k := 2.0 * sin(PI * minf(f / RATE, 0.45))
+			var x := _rng.randf_range(-1.0, 1.0)
+			low[v] += k * band[v]
+			band[v] += k * (x - low[v] - q * band[v] * 10.0)
+			ph[v] = fmod(ph[v] + rate[v] * (1.0 + 0.3 * _rng.randf()) / RATE, 1.0)
+			var flutter := 0.35 + 0.65 * maxf(0.0, sin(ph[v] * TAU))
+			mix += band[v] * flutter
+		var env := minf(1.0, t * 8.0) * exp(-maxf(0.0, t - 0.25) * 3.0)
+		buf[i] = mix * env
+		peak = maxf(peak, absf(buf[i]))
+	for i: int in range(count):
+		data.encode_s16(i * 2, int(clampf(buf[i] / peak * 0.85, -1.0, 1.0) * 30000.0))
 	return _wav(data)
 
 

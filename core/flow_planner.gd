@@ -21,6 +21,8 @@ var known := PackedFloat32Array()
 ## Everything marked as dangerous this night, without fading: what a
 ## survivor could tell the others.
 var witnessed := PackedFloat32Array()
+## Danger above this counts as this much when planning.
+var danger_cap := 18.0
 ## Steps from the goal ignoring structures and danger (-1: unreachable).
 var dist := PackedInt32Array()
 ## Unit step toward the nearest map edge, for raiders running away.
@@ -100,7 +102,9 @@ func enter_costs(break_cost: float, danger_weight: float) -> PackedFloat32Array:
 	enter.fill(1.0)
 	if danger_weight > 0.0:
 		for i: int in range(count):
-			var d := danger[i] + known[i]
+			# Capped: past a point, more deaths don't make a cell scarier, or a
+			# reckless crowd would circle the whole base looking for a clean gap.
+			var d := minf(danger[i] + known[i], danger_cap)
 			if d > 0.05:
 				enter[i] += d * (1.0 + 0.15 * d) * danger_weight
 	for c: Vector2i in structure_hp:

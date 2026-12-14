@@ -76,6 +76,15 @@ Repair by day costs 60% of the price of the missing HP. Selling refunds the valu
 - **Personality:** each raider has a caution score from −5 (reckless) to +5 (careful), leaning careful. It decides how much detour they'll take to avoid danger (three bands share fields) and how easily they scare. When a lane turns deadly, the careful ones peel off to other routes while the reckless ones charge on.
 - Fleeing raiders run downhill to the nearest map edge and leave there.
 
+### 5.1b Stance, comfort band and utility (v1's stance AI, for a crowd)
+
+Courage doubles as each alien's **stance** (0 terrified to 1 far too comfortable). Each has a **comfort target** T (0.6 plus 0.02 per caution point, lower the longer it has been on the map) and a band of ±0.12.
+
+- **Position values** move the stance every second: known danger at its cell (−0.012 per point, capped), floodlit (−0.03), quiet and dark (+0.03), crowded with its own (up to +0.04). Seeing a building fall or the keeper go down: +0.25 to everyone within 6–8 tiles. The fear events below still apply.
+- **Decision**, about once a second: four actions, each predicted over the next ~4 cells of its route: *push on* (direct route), *careful route* (route that avoids danger), *hold back* (step to the darkest, safest cell nearby, slowly) and *charge* (direct, faster, goes for guns and lights, but spends nerve). It keeps the actions whose predicted stance lands inside its band and picks the most **useful** (progress toward the beacon, times speed); if none fits, the one that lands closest to T.
+- Panic and rally thresholds sit relative to T, so a desperate alien doesn't break at the first scare. The last few of a night (or everyone left, 100 s after the last spawn) stop weighing and charge.
+- **Inspectable:** point at an alien at night to see its stance, band, the four options with predicted stance and utility, and its choice.
+
 ### 5.2 Fear (the core system)
 
 Each raider has a **courage** value. It drops from:
@@ -92,16 +101,16 @@ and recovers slowly when nothing bad is happening, faster near an officer.
 
 This is v1's stance meter moved from the individual to the crowd: individual values, but they spread through local density, which is cheap to compute for tens of thousands of raiders.
 
-### 5.3 Raider types
+### 5.3 Alien types
 
 | Type | Look | Role |
 |---|---|---|
-| Grunt | drab coat | The mass. Average courage. |
-| Brute | bigger, red | Tough (5 HP), brave, breaks walls rather than walk around. |
-| Sniper | green hood | Shoots turrets and catapults from 5 tiles. |
-| Officer | dark coat, red band | Cancels most of the shock around him. Kill him first. |
-| Sapper | orange vest (from night 2) | Paths almost purely through walls and blows them up. |
-| **Warlord** | a huge officer (boss nights) | Never panics, rallies fleeing raiders within 6 tiles. His death sends a wave of fear across the map. |
+| Drone | grey-green bug, feelers | The mass. Average courage. |
+| Crusher | big, purple, claws | Tough (5 HP), brave, breaks walls rather than walk around. |
+| Spitter | long neck, glowing acid sac | Spits at buildings from 5 tiles: generators first, then lights, manned guns, guns. |
+| Overseer | tall, magenta crest | Cancels most of the shock around him. Kill him first. |
+| Bloater | swollen glowing belly (from night 2) | Paths almost purely through walls and blows them up. |
+| **Overlord** | a huge overseer (boss nights) | Never panics, rallies fleeing raiders within 6 tiles. His death sends a wave of fear across the map. |
 
 ### 5.4 Nights
 
@@ -149,7 +158,7 @@ Each milestone ships with tests and leaves the game playable; Àlex playtests ea
 | R2 | **Building matters:** repair, floodlights, mines, cheap walls and drag-build, open designed level, snipers/officers/sappers, tested `FlowPlanner`, balance with simulated players | Done (PR 6) |
 | R3 | **Night and the keeper:** darkness and lights, keeper HP and abilities, 8 nights with warlord boss nights, MG nest, scouts, guessed threats, survivor memory, fury, warband tempers, raiders that wreck defences | Done (PR 7) |
 | R4 | **Core and the big map:** the simulation in `core/horde_sim.gd` (deterministic, tested); a headless balance tool that plays whole campaigns with several build strategies; a much larger, more complex map with natural barriers, several chokepoints and approaches; upgrades between nights; a night preview with type counts | In progress |
-| R5 | **The horde adapts** (first version done in R4: type mix and reason in the preview): each night's makeup answers your last build, using what the survivors reported. Wall-heavy: more sappers and brutes. Turret-heavy: more snipers. Catapults: looser, more spread-out crowds. Lights: more officers. The night preview says what the horde is bringing and why ("they saw your walls"). | Next |
+| R5 | **The horde adapts** (type mix in R4; in PR 10: massing and charges, feints, spawning shifting to the weakest side, spitter sabotage of generators, a remembered defence marked and targeted): each night's makeup answers your last build, using what the survivors reported. Wall-heavy: more sappers and brutes. Turret-heavy: more snipers. Catapults: looser, more spread-out crowds. Lights: more officers. The night preview says what the horde is bringing and why ("they saw your walls"). | Next |
 | R6 | **Economy and the town** (first version in PR 9: generators and power, scrap crates that make noise, stranded survivors, crew as gunners or night repairers): scavenging runs by day (send the keeper or survivors out to a marked spot for scrap, risking an early raid); survivors you rescue on the map and assign as gunners (a manned turret fires faster), repairers (fix by night) or scouts (reveal the spawn points' tempers); a power budget from a generator that floodlights and the MG draw on, so lighting is a choice | |
 | R7 | **Weather and terrain events:** fog that shortens every defence's range and the horde's sight (scouts matter more); rain that slows the horde and dims lights; snow that slows both; bridges and gates the horde can break to open a new route, or that you can blow to close one | |
 | R8 | **Feel:** sound (first pass done in R4: synthesized gunfire, MG, impacts, crashes, war cry, horn), screen shake, hit flashes, title and game-over screens (done in R4); still to do: real sound assets, music, building sprites | Started in R4 |

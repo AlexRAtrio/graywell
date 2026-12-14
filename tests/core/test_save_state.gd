@@ -109,3 +109,14 @@ func test_endless_keeps_going_bigger() -> void:
 	assert_str(sim.phase).is_equal("day")
 	assert_int(sim.night).is_equal(10)
 	assert_int(sim.score()).is_greater(held)
+
+
+func test_an_older_save_without_crew_names_loads() -> void:
+	var a := _played(5)
+	var d := a.save_state()
+	d["manned"] = a.manned.keys()
+	d.erase("crew_names")
+	var b := _sim(5)
+	b.load_state(d)
+	assert_bool(b.manned.has(Vector2i(44, 36))).is_true()
+	assert_str(String(b.manned[Vector2i(44, 36)])).is_not_empty()

@@ -37,6 +37,7 @@ var ability := "flare"
 var _mm := MultiMesh.new()
 var _mmi := MultiMeshInstance2D.new()
 var _fx: Node2D
+var _wx: Node2D   # weather, drawn over the darkness
 var _dark: Node2D
 var _hud: Label
 var _msg: Label
@@ -71,6 +72,9 @@ func _ready() -> void:
 	_dark = DarknessScript.new()
 	_dark.size = Vector2(Sim.MAP_W, Sim.MAP_H) * TILE
 	add_child(_dark)
+	_wx = Node2D.new()
+	_wx.draw.connect(_draw_weather)
+	add_child(_wx)
 	camera = Camera2D.new()
 	add_child(camera)
 	camera.make_current()
@@ -91,7 +95,7 @@ func _new_game() -> void:
 	move_child(map, 0)
 	map.generate(Sim.MAP_W, Sim.MAP_H, 11)
 	sim = Sim.new()
-	sim.setup(map.grid, map.beacon, _rng.randi())
+	sim.setup(map.grid, map.beacon, _rng.randi(), map.water_cells, map.bridge_cells)
 	map.structures = sim.structures
 	if c_t.size() == CORPSE_MAX:
 		c_t.fill(-1.0)
@@ -263,6 +267,7 @@ func _process(delta: float) -> void:
 	_upload()
 	_upload_corpses()
 	_fx.queue_redraw()
+	_wx.queue_redraw()
 	_refresh_hud()
 
 
@@ -277,6 +282,8 @@ func _drain_sim() -> void:
 	sim.messages.clear()
 	if sim.structures_changed:
 		sim.structures_changed = false
+		map.blown = sim.blown
+		map.frozen = sim.frozen
 		map.queue_redraw()
 	var cam_tile := camera.position / TILE
 	for e: Array in sim.events:
@@ -310,7 +317,7 @@ func _update_darkness(delta: float) -> void:
 		for c: Vector2i in sim.lights:
 			if not sim.is_powered(c):
 				continue
-			_dark.add_light(Vector2(c) * TILE + half, float(Sim.BUILD["light"]["radius"]) * 1.25 * TILE, 1.0)
+			_dark.add_light(Vector2(c) * TILE + half, sim.light_radius() * 1.25 * TILE, 1.0)
 		for t: Dictionary in sim.turrets:
 			_dark.add_light(Vector2(t["pos"]) * TILE + half, 1.4 * TILE, 0.6)
 		for cat: Dictionary in sim.catapults:
@@ -415,6 +422,38 @@ func _draw_inspector() -> void:
 	_fx.draw_set_transform(Vector2.ZERO)
 
 
+## Rain streaks, snowflakes or fog banks over the part of the map in view.
+func _draw_weather() -> void:
+	if sim.phase != "night" or sim.weather == "clear":
+		return
+	var half := get_viewport_rect().size / camera.zoom / 2.0
+	var view := Rect2(camera.position - half, half * 2.0)
+	var t := map.time
+	match sim.weather:
+		"rain":
+			for k: int in range(220):
+				var h := hash(k)
+				var x := fposmod(float(h % 1000) / 1000.0 * view.size.x + t * 60.0, view.size.x)
+				var y := fposmod(float((h / 1000) % 1000) / 1000.0 * view.size.y + t * 420.0 * (0.8 + (h % 7) * 0.05), view.size.y)
+				var p := view.position + Vector2(x, y)
+				_wx.draw_line(p, p + Vector2(-2.0, 7.0), Color(0.75, 0.82, 0.95, 0.35), 1.0)
+		"snow":
+			for k: int in range(180):
+				var h := hash(k * 31)
+				var x := fposmod(float(h % 1000) / 1000.0 * view.size.x + sin(t * 0.8 + k) * 8.0 + t * 10.0, view.size.x)
+				var y := fposmod(float((h / 1000) % 1000) / 1000.0 * view.size.y + t * (22.0 + h % 13), view.size.y)
+				_wx.draw_circle(view.position + Vector2(x, y), 0.8 + (h % 3) * 0.4, Color(1, 1, 1, 0.75))
+		"fog":
+			_wx.draw_rect(view, Color(0.75, 0.78, 0.8, 0.22))
+			for k: int in range(14):
+				var h := hash(k * 97)
+				var x := fposmod(float(h % 1000) / 1000.0 * (view.size.x + 200.0) + t * (6.0 + h % 5), view.size.x + 200.0) - 100.0
+				var y := float((h / 1000) % 1000) / 1000.0 * view.size.y
+				var r := 50.0 + (h % 60)
+				for ring: int in range(4):
+					_wx.draw_circle(view.position + Vector2(x, y), r * (1.0 - ring * 0.22), Color(0.8, 0.83, 0.85, 0.05))
+
+
 func _draw_fx() -> void:
 	var bp := Vector2(map.beacon) * TILE + Vector2(8, 5)
 	var blink := 0.5 + 0.5 * sin(map.time * 3.0)
@@ -460,7 +499,7 @@ func _draw_fx() -> void:
 		_fx.draw_circle(p, 3.5, Color("#5b6067"))
 	for c: Vector2i in sim.lights:
 		var p := Vector2(c) * TILE + Vector2(8, 8)
-		var lr := float(Sim.BUILD["light"]["radius"]) * TILE
+		var lr := sim.light_radius() * TILE
 		if sim.phase == "night" and sim.is_powered(c):
 			var flick := 0.9 + 0.1 * sin(map.time * 13.0 + c.x)
 			_fx.draw_circle(p, lr, Color(1.0, 0.92, 0.6, 0.10 * flick))
@@ -617,8 +656,18 @@ func _draw_fx() -> void:
 			match tool:
 				"sell":
 					ok = sim.structures.has(_hover) or sim.mines.has(_hover)
+					var bk := sim.bridge_at(_hover)
+					if bk >= 0 and not sim.bridge_is_blown(bk):
+						ok = sim.scrap >= Sim.BRIDGE_BLOW_COST
+						_fx.draw_string(ThemeDB.fallback_font, Vector2(_hover) * TILE + Vector2(16, -2), "blow bridge: %d" % Sim.BRIDGE_BLOW_COST,
+							HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.WHITE)
 				"repair":
 					ok = sim.repair_cost(_hover) > 0 and sim.scrap >= sim.repair_cost(_hover)
+					var rk := sim.bridge_at(_hover)
+					if rk >= 0 and sim.bridge_is_blown(rk):
+						ok = sim.phase == "day" and sim.scrap >= Sim.BRIDGE_REBUILD_COST
+						_fx.draw_string(ThemeDB.fallback_font, Vector2(_hover) * TILE + Vector2(16, -2), "rebuild bridge: %d" % Sim.BRIDGE_REBUILD_COST,
+							HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.WHITE)
 				"crew":
 					ok = sim.structures.has(_hover) and sim.structures[_hover]["kind"] in ["turret", "mg"] and (sim.manned.has(_hover) or sim.manned.size() < sim.crew)
 				_:
@@ -627,7 +676,7 @@ func _draw_fx() -> void:
 				_fx.draw_string(ThemeDB.fallback_font, Vector2(_hover) * TILE + Vector2(16, -2), "%d" % sim.repair_cost(_hover),
 					HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.WHITE)
 			if tool == "light" and ok:
-				_fx.draw_arc(Vector2(_hover) * TILE + Vector2(8, 8), float(Sim.BUILD["light"]["radius"]) * TILE, 0.0, TAU, 48, Color(1, 1, 0.7, 0.4), 1.0)
+				_fx.draw_arc(Vector2(_hover) * TILE + Vector2(8, 8), sim.light_radius() * TILE, 0.0, TAU, 48, Color(1, 1, 0.7, 0.4), 1.0)
 			_fx.draw_rect(r, Color(1, 1, 1, 0.8) if ok else Color(1, 0.3, 0.2, 0.8), false, 1.0)
 			if (tool == "turret" or tool == "catapult" or tool == "mg") and ok:
 				_fx.draw_arc(r.get_center(), float(Sim.BUILD[tool]["range"]) * TILE, 0.0, TAU, 96, Color(1, 1, 1, 0.3), 1.0)
@@ -758,6 +807,8 @@ Abilities: [b]1[/b] Flare (lights an area and scares everyone in it)  [b]2[/b] C
 [b]Left-click[/b]: use the selected ability
 [b]Right-click[/b]: move the keeper    [b]Space[/b]: pause    [b]F[/b]: fast
 
+[b]WEATHER AND BRIDGES[/b]  Each night has weather, shown in the day panel. Fog: your guns reach a third less and lights are dimmer, but the swarm sees little and guesses badly where your guns are. Rain: the swarm is slowed, lights are dimmer. Snow: everyone is slowed and the river freezes, so the swarm can cross anywhere. Blow a bridge to close a route ([b]B[/b] over it, any time, or the Sell tool by day; 20 scrap). Anything on it falls into the river. Rebuild it by day with the Repair tool (60).
+
 [b]HOW THEY THINK[/b]  Each alien has a stance (how safe it feels) and a comfort zone. About once a second it weighs four moves: push on, take the careful route, hold back in the dark, or charge. It keeps the moves that would leave it feeling as safe as it likes, and picks the most useful of those. Shaken aliens hang back, steady ones push, and ones that feel too safe charge. Danger the swarm knows about, your lights and losses lower its stance; darkness, numbers, and seeing a building fall or your keeper drop raise it. Point at an alien at night to see its stance, its comfort zone (green), the moves it weighed and the one it took.
 
 Camera: WASD or arrows, mouse wheel to zoom, middle-drag to pan.  [b]N[/b]: new game
@@ -818,6 +869,7 @@ func _refresh_day_panel() -> void:
 		lines.append("  and the OVERLORD")
 	if sim.wave_reason != "":
 		lines.append(sim.wave_reason)
+	lines.append(sim.weather_text())
 	_preview.text = "\n".join(lines)
 	for k: String in _upgrade_buttons:
 		var cost := sim.upgrade_cost(k)
@@ -957,9 +1009,15 @@ func _toggle_speed() -> void:
 func _apply_tool(c: Vector2i) -> void:
 	match tool:
 		"sell":
-			sim._sell(c)
+			if sim.bridge_at(c) >= 0:
+				sim.blow_bridge(c)
+			else:
+				sim._sell(c)
 		"repair":
-			sim._repair(c)
+			if sim.bridge_at(c) >= 0:
+				sim.rebuild_bridge(c)
+			else:
+				sim._repair(c)
 		"crew":
 			if not sim.toggle_crew(c) and sim.crew == 0:
 				_say("No crew yet: rescue survivors (blue, waving) by walking the keeper to them.")
@@ -1056,6 +1114,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			_toggle_pause()
 		KEY_F:
 			_toggle_speed()
+		KEY_B:
+			if sim.bridge_at(_hover) >= 0:
+				if not sim.blow_bridge(_hover):
+					_say("Can't blow that: it's already down, or you need %d scrap." % Sim.BRIDGE_BLOW_COST)
 		KEY_N:
 			_new_game()
 		KEY_H, KEY_F1:

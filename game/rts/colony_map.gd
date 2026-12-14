@@ -21,6 +21,12 @@ const LEAF := Color("#4d6a3f")
 const LEAF_LIGHT := Color("#668753")
 
 var show_grid := false
+## River cells and bridge cells, for the sim (weather and blowing bridges).
+var water_cells: Array[Vector2i] = []
+var bridge_cells: Array[Vector2i] = []
+## Set by the game from the sim: blown bridge cells, and a frozen river.
+var blown := {}
+var frozen := false
 var _tint := FastNoiseLite.new()
 
 
@@ -42,6 +48,8 @@ func generate(width: int, height: int, seed_value: int) -> void:
 	grid = TileGrid.new(width, height)
 	ground.resize(width * height)
 	ground.fill(Ground.SNOW)
+	bridge_cells.clear()
+	water_cells.clear()
 	pines.clear()
 	beacon = Vector2i(width / 2 - 4, height / 2 - 4)
 	var noise := FastNoiseLite.new()
@@ -110,6 +118,9 @@ func generate(width: int, height: int, seed_value: int) -> void:
 		for t: int in [se_y, se_y + 1]:
 			_bridge_road(Vector2i(x, t))
 	grid.set_terrain(beacon, TileGrid.Terrain.BEACON)
+	for wi: int in range(ground.size()):
+		if ground[wi] == WATER:
+			water_cells.append(grid.cell_at_index(wi))
 	queue_redraw()
 
 
@@ -153,6 +164,8 @@ func generate_pass(width: int, height: int, seed_value: int) -> void:
 	grid = TileGrid.new(width, height)
 	ground.resize(width * height)
 	ground.fill(Ground.SNOW)
+	bridge_cells.clear()
+	water_cells.clear()
 	pines.clear()
 	beacon = Vector2i(width / 2 - 6, height / 2)
 	var noise := FastNoiseLite.new()
@@ -203,6 +216,9 @@ func generate_pass(width: int, height: int, seed_value: int) -> void:
 				if (x == 0 or y == 0 or x == 4 or y == 3) and rng.randf() < 0.65:
 					grid.set_terrain(at + Vector2i(x, y), TileGrid.Terrain.WALL)
 	grid.set_terrain(beacon, TileGrid.Terrain.BEACON)
+	for wi: int in range(ground.size()):
+		if ground[wi] == WATER:
+			water_cells.append(grid.cell_at_index(wi))
 	queue_redraw()
 
 
@@ -212,6 +228,8 @@ func _bridge_road(c: Vector2i) -> void:
 	var i := c.x + c.y * grid.width
 	if grid.get_terrain(c) == TileGrid.Terrain.ROCK and ground[i] != WATER:
 		return   # roads don't cut through cliffs
+	if ground[i] == WATER and not bridge_cells.has(c):
+		bridge_cells.append(c)
 	grid.set_terrain(c, TileGrid.Terrain.OPEN)
 	ground[i] = Ground.ROAD
 	pines.erase(c)
@@ -228,6 +246,9 @@ func _draw() -> void:
 			var c := Vector2i(x, y)
 			var r := Rect2(x * TILE, y * TILE, TILE, TILE)
 			var hv := hash(c)
+			if bridge_cells.has(c):
+				_draw_bridge(c, r)
+				continue
 			match ground[x + y * w]:
 				Ground.ROAD:
 					draw_rect(r, GRAVEL)
@@ -236,9 +257,14 @@ func _draw() -> void:
 						draw_rect(Rect2(r.position + Vector2(s % 14, (s / 14) % 14), Vector2(1, 1)), GRAVEL_EDGE)
 					_edges(c, r, func(n: Vector2i) -> bool: return not grid.in_bounds(n) or ground[n.x + n.y * w] == Ground.ROAD, GRAVEL_EDGE, 1.0)
 				WATER:
-					draw_rect(r, WATER_C)
-					if hv % 3 == 0:
-						draw_line(r.position + Vector2(2 + hv % 5, 5), r.position + Vector2(8 + hv % 5, 5), WATER_LIGHT)
+					if frozen:
+						draw_rect(r, ICE)
+						if hv % 3 == 0:
+							draw_line(r.position + Vector2(3, 11), r.position + Vector2(10, 4), ICE_LIGHT)
+					else:
+						draw_rect(r, WATER_C)
+						if hv % 3 == 0:
+							draw_line(r.position + Vector2(2 + hv % 5, 5), r.position + Vector2(8 + hv % 5, 5), WATER_LIGHT)
 				Ground.ICE:
 					draw_rect(r, ICE)
 					if hv % 3 == 0:
@@ -299,6 +325,18 @@ func _draw() -> void:
 				draw_circle(p + Vector2(8, 7), 6.5, LEAF)
 				draw_circle(p + Vector2(6.5, 5.5), 3.5, LEAF_LIGHT)
 				draw_circle(p + Vector2(6, 4.5), 1.5, Color("#eef1f0"))
+
+
+## A plank bridge over the river; blown, just water (or ice) with charred stubs.
+func _draw_bridge(c: Vector2i, r: Rect2) -> void:
+	if blown.has(c):
+		draw_rect(r, ICE if frozen else WATER_C)
+		if hash(c) % 2 == 0:
+			draw_rect(Rect2(r.position + Vector2(2, 3), Vector2(4, 2)), Color("#3a2a1c"))
+		return
+	draw_rect(r, WOOD)
+	for k: int in range(4):
+		draw_line(r.position + Vector2(0, 2 + k * 4), r.position + Vector2(TILE, 2 + k * 4), WOOD_LINE)
 
 
 func _solid(c: Vector2i) -> bool:

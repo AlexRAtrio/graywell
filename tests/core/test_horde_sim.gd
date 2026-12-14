@@ -265,7 +265,7 @@ func test_the_swarm_remembers_a_catapult_and_marks_it() -> void:
 	sim.night = 2
 	sim.plan_wave()
 	assert_that(sim.marked).is_equal(Vector2i(40, 32))
-	assert_str(sim.wave_reason).contains("catapult to the west")
+	assert_str(sim.wave_reason).contains("catapult (west)")
 
 
 func _one_alien(at: Vector2) -> HordeSim:
@@ -367,3 +367,97 @@ func test_snow_freezes_the_river_until_dawn() -> void:
 	sim.n = 0
 	sim._end_night()
 	assert_bool(sim.grid.is_passable(Vector2i(20, 30))).is_false()
+
+
+func _kill_zone(sim: HordeSim) -> void:
+	# Known deadly ground a few tiles ahead of x = 8, on the way to the beacon.
+	for y: int in range(26, 39):
+		for x: int in range(11, 22):
+			sim.planner.known[sim.grid.index_of(Vector2i(x, y))] = 10.0
+	sim._refresh_pv()
+
+
+func test_alone_at_a_kill_zone_it_waits_for_the_others() -> void:
+	var sim := _one_alien(Vector2(8, 32))
+	sim.night = 3
+	_kill_zone(sim)
+	assert_int(sim.decide(0)).is_equal(HordeSim.Act.HOLD)
+
+
+func test_a_crowd_at_a_kill_zone_charges_in_together() -> void:
+	var sim := _one_alien(Vector2(8, 32))
+	sim.night = 3
+	_kill_zone(sim)
+	for k: int in range(HordeSim.DAM_SIZE):
+		sim._add_raider(Vector2(7.0 + (k % 5) * 0.4, 31.0 + (k / 5) * 0.4))
+	assert_int(sim.decide(0)).is_equal(HordeSim.Act.CHARGE)
+	var furious := 0
+	for i: int in range(sim.n):
+		if sim.fury[i] > 0.0:
+			furious += 1
+	assert_int(furious).is_greater(HordeSim.DAM_SIZE / 2)
+
+
+func test_after_waiting_too_long_it_goes_round() -> void:
+	var sim := _one_alien(Vector2(8, 32))
+	sim.night = 3
+	_kill_zone(sim)
+	sim.dam_t[0] = HordeSim.DAM_PATIENCE + 1.0
+	var a := sim.decide(0)
+	assert_int(a).is_in([HordeSim.Act.CAREFUL, HordeSim.Act.HOLD])
+
+
+func test_the_swarm_is_bolder_on_later_nights() -> void:
+	var sim := _one_alien(Vector2(8, 32))
+	var early := sim.comfort_target(0)
+	sim.night = 6
+	assert_float(sim.comfort_target(0)).is_less(early)
+
+
+func test_the_overlords_roar_stops_the_rout() -> void:
+	var sim := _one_alien(Vector2(30, 32))
+	sim._add_raider(Vector2(32, 32))
+	sim._set_fleeing(1, true)
+	sim._roar(Vector2(30, 32))
+	assert_bool(sim.fleeing[1] == 0).is_true()
+	assert_float(sim.fury[1]).is_greater(0.0)
+
+
+func test_guns_miss_in_the_dark_but_not_in_the_light() -> void:
+	var hits := []
+	for lit: bool in [false, true]:
+		var sim := _sim()
+		sim.scrap = 5000.0
+		sim._place("turret", Vector2i(30, 10))
+		if lit:
+			sim._place("light", Vector2i(30, 12))
+		_empty_night(sim)
+		sim._refresh_pv()
+		var got := 0
+		for k: int in range(200):
+			sim._add_raider(Vector2(30, 13))
+			sim.hp[sim.n - 1] = 200
+			var s: Dictionary = sim.turret_at(Vector2i(30, 10))
+			s["target"] = sim.n - 1
+			s["cooldown"] = 0.0
+			var before: int = sim.hp[sim.n - 1]
+			sim._shoot(s, 0.01, Color.WHITE)
+			if sim.hp[sim.n - 1] < before:
+				got += 1
+		hits.append(got)
+	assert_int(hits[0]).is_less(180)
+	assert_int(hits[1]).is_equal(200)
+
+
+func test_keeper_upgrades() -> void:
+	var sim := _sim()
+	sim.scrap = 5000.0
+	var hp0 := sim.keeper_max_hp()
+	var range0 := float(sim.keeper["range"])
+	assert_bool(sim.buy_upgrade("k_armour")).is_true()
+	assert_bool(sim.buy_upgrade("k_gun")).is_true()
+	assert_bool(sim.buy_upgrade("k_morale")).is_true()
+	assert_float(sim.keeper_max_hp()).is_greater(hp0)
+	assert_float(sim.keeper_hp).is_equal_approx(sim.keeper_max_hp(), 0.01)
+	assert_float(float(sim.keeper["range"])).is_greater(range0)
+	assert_float(sim.gunner_rate()).is_greater(HordeSim.GUNNER_RATE)

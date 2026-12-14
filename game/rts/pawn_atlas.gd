@@ -7,13 +7,15 @@ class_name PawnAtlas
 ##   spitter   thin, with a long neck and a glowing acid sac; shoots buildings
 ##   overseer  tall, a magenta crest; steadies the swarm around it
 ##   bloater   swollen orange belly that glows; bursts against walls
+##   overlord  (drawn three times bigger) crimson, a crown of horns, claws and red eyes
 
 const CELL_W := 14
 const CELL_H := 16
 const OUTLINE := Color("#1d1a17")
 const SHADOW := Color(0, 0, 0, 0.25)
 const EYE := Color("#101418")
-const ROWS := 5
+const ROWS := 6
+const OVERLORD_ROW := 5
 
 # Per type: carapace, belly/trim, body half-size, head half-size, accent.
 const TYPES := [
@@ -22,6 +24,7 @@ const TYPES := [
 	{"body": Color("#6f7d58"), "trim": Color("#4f5a3c"), "bs": Vector2(2.8, 2.6), "hs": Vector2(2.4, 2.6), "accent": Color("#d8e03a")},
 	{"body": Color("#4d5560"), "trim": Color("#363c45"), "bs": Vector2(3.6, 3.0), "hs": Vector2(2.8, 3.6), "accent": Color("#e0409a")},
 	{"body": Color("#8a6a4a"), "trim": Color("#6a4e34"), "bs": Vector2(4.2, 3.6), "hs": Vector2(2.4, 2.4), "accent": Color("#ff9a2a")},
+	{"body": Color("#8e2a2a"), "trim": Color("#5a1818"), "bs": Vector2(4.6, 3.4), "hs": Vector2(3.0, 2.6), "accent": Color("#e8c25a")},
 ]
 
 
@@ -59,8 +62,8 @@ static func _alien(kind: int, t: Dictionary, frame: int) -> Image:
 		if panic:
 			off = 1.5 if (k + frame) % 2 == 0 else -1.5
 		_disc(img, Vector2(lx + off * 0.5, CELL_H - 2.6), Vector2(0.8, 1.2), trim.darkened(0.2))
-	if kind == 1:
-		# Crusher claws, held out front.
+	if kind == 1 or kind == 5:
+		# Crusher and overlord claws, held out front.
 		for sgn: float in [-1.0, 1.0]:
 			_disc(img, Vector2(cx + sgn * (bs.x + 0.6), body_c.y - 1.0 + (0.0 if not panic else -2.0)), Vector2(1.7, 1.5), accent)
 	if kind == 2:
@@ -87,6 +90,14 @@ static func _alien(kind: int, t: Dictionary, frame: int) -> Image:
 				var q := a + Vector2(sgn * (k + 1) * 0.8, -(k + 1) * 0.9 + droop * k * 0.5)
 				if q.x >= 0 and q.y >= 0 and q.x < CELL_W and q.y < CELL_H:
 					img.set_pixelv(Vector2i(q), trim.darkened(0.3))
+	elif kind == 5:
+		# A crown of three horns.
+		for hx: float in [-2.0, 0.0, 2.0]:
+			var tall := 3 if hx == 0.0 else 2
+			for k: int in range(tall):
+				var q := head_c + Vector2(hx, -hs.y - k + 0.5)
+				if q.y >= 0 and q.x >= 0 and q.x < CELL_W:
+					img.set_pixel(int(q.x), int(q.y), accent if k < tall - 1 else accent.lightened(0.4))
 	elif kind == 3:
 		for k: int in range(4):
 			var q := head_c + Vector2(0, -hs.y - k + 0.5)
@@ -105,7 +116,7 @@ static func _alien(kind: int, t: Dictionary, frame: int) -> Image:
 			if q.x >= 0 and q.x < CELL_W:
 				img.set_pixelv(q, EYE)
 		if not panic:
-			img.set_pixel(x0, ey - 1, Color("#cfe8ff"))   # a glint
+			img.set_pixel(x0, ey - 1, Color("#ff5040") if kind == 5 else Color("#cfe8ff"))   # a glint; the overlord's glow red
 	if panic:
 		img.set_pixel(ex - 1, ey + 2, EYE)
 		img.set_pixel(ex, ey + 2, EYE)

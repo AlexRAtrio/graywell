@@ -41,11 +41,21 @@ var _fx: Node2D
 var _wx: Node2D   # weather, drawn over the darkness
 var _buildings: ImageTexture = BuildingAtlas.build()
 var _music: Node
+var _anims: Array[Dictionary] = []   # keeper abilities in flight: {kind, a, b, t, seed}
+const FLARE_FLIGHT := 0.35
+const CHARGE_TIME := 0.5
+const PLASMA := Color("#7ff6ff")
+const PLASMA_DEEP := Color("#2fb8ff")
 var _music_t := 0.0
 var _dark: Node2D
-var _hud: Label
-var _msg: Label
-var _buttons := {}
+var hud: GameHud
+var map_index := 0
+const MAPS := [
+	{"name": "Graywell Plateau", "gen": "generate", "seed": 11,
+		"blurb": "The beacon on a rocky plateau ringed by cliffs, with a few ramps up. A good first map."},
+	{"name": "Drowned City", "gen": "generate_city", "seed": 23,
+		"blurb": "A flooded city. The beacon's square sits on an island: five bridges, a maze of streets and houses, a canyon to the north-west. Harder."},
+]
 var _paused := false
 var _speed := 1
 var _zoom_index := 2
@@ -54,16 +64,8 @@ var _rng := RandomNumberGenerator.new()
 var _hover := Vector2i(-1, -1)
 var _painting := false
 var _paint_last := Vector2i.ZERO
-var _note := ""
-var _note_t := 0.0
-var _help: PanelContainer
-var _day_panel: PanelContainer      # tonight's preview and the upgrades, by day
-var _preview: Label
-var _upgrade_buttons := {}
 var _sfx: Node
 var _shake := 0.0
-var _overlay: PanelContainer        # title, and the end-of-game card
-var _overlay_text: RichTextLabel
 var sim: HordeSim
 var _last_phase := ""
 
@@ -88,7 +90,7 @@ func _ready() -> void:
 	add_child(_music)
 	_build_ui()
 	_new_game()
-	_show_overlay("[font_size=22][b]GRAYWELL[/b][/font_size]\n\nA rescue ship is coming for the last keeper of Relay Beacon 7.\nIts signal has woken something in the hills.\nHold the beacon for 8 nights against the swarm.\n\n[color=#ffd23a]Click to begin[/color]   (H: how to play)")
+	hud.show_title()
 
 
 func _new_game() -> void:
@@ -99,7 +101,7 @@ func _new_game() -> void:
 	map = ColonyMapScript.new()
 	add_child(map)
 	move_child(map, 0)
-	map.generate(Sim.MAP_W, Sim.MAP_H, 11)
+	map.call(MAPS[map_index]["gen"], Sim.MAP_W, Sim.MAP_H, int(MAPS[map_index]["seed"]))
 	sim = Sim.new()
 	sim.setup(map.grid, map.beacon, _rng.randi(), map.water_cells, map.bridge_cells)
 	map.structures = sim.structures
@@ -114,9 +116,7 @@ func _new_game() -> void:
 	_mm.visible_instance_count = 0
 	camera.position = (Vector2(map.beacon) + Vector2(0.5, 0.5)) * TILE
 	_set_zoom(1)
-	_say("Day 1. Build walls and turrets, then start the night (Enter).")
-	if _help != null:
-		_help.visible = true
+	_say("Day 1: build, then Enter.")
 	_last_phase = sim.phase
 	_refresh_ui()
 
@@ -134,12 +134,12 @@ func _setup_multimesh() -> void:
 	var shader := Shader.new()
 	shader.code = """
 shader_type canvas_item;
-// Atlas of 6 x 4 cells: column = frame, row = alien type. Custom data:
+// Atlas of 6 x 6 cells: column = frame, row = alien type. Custom data:
 // x = column, y = row, z = 1 to flip horizontally.
 void vertex() {
 	vec2 uv = UV;
 	if (INSTANCE_CUSTOM.z > 0.5) { uv.x = 1.0 - uv.x; }
-	UV = (uv + INSTANCE_CUSTOM.xy) / vec2(6.0, 5.0);
+	UV = (uv + INSTANCE_CUSTOM.xy) / vec2(6.0, 6.0);
 }
 """
 	mat.shader = shader
@@ -256,9 +256,7 @@ func _upload_corpses() -> void:
 func _process(delta: float) -> void:
 	_pan_with_keys(delta)
 	map.time += delta
-	if _note_t > 0.0:
-		_note_t -= delta
-	if sim.phase == "night" and not _paused and not _help.visible and not _overlay.visible:
+	if sim.phase == "night" and not _paused and not hud.help.visible and not hud.overlay.visible and not hud.title_screen.visible and not hud.coach.is_open():
 		for _r: int in range(_speed):
 			sim._night_frame(delta)
 			_update_corpses(delta)
@@ -271,11 +269,57 @@ func _process(delta: float) -> void:
 		camera.offset = Vector2.ZERO
 	_update_darkness(delta)
 	_update_music(delta)
+	_update_anims(delta)
 	_upload()
 	_upload_corpses()
 	_fx.queue_redraw()
 	_wx.queue_redraw()
-	_refresh_hud()
+	hud.tick(delta)
+	_offer_tips()
+
+
+## Pans the camera so the screen point p comes to the middle.
+func look_at_screen(p: Vector2) -> void:
+	camera.position += (p - Vector2(320, 170)) / camera.zoom.x
+
+
+## First-time tips, each pointing at what it explains, as things come up.
+func _offer_tips() -> void:
+	var c := hud.coach
+	if not c.enabled or hud.title_screen.visible:
+		return
+	var to_screen := func(cell: Vector2) -> Vector2:
+		return get_canvas_transform() * ((cell + Vector2(0.5, 0.5)) * TILE)
+	if sim.phase == "day":
+		c.offer("beacon", func() -> Vector2: return to_screen.call(Vector2(sim.beacon)))
+		c.offer("build", func() -> Rect2: return hud.tool_bar_rect())
+		if not sim.spawn_points.is_empty():
+			c.offer("route", func() -> Vector2: return to_screen.call(Vector2(sim.spawn_points[0])))
+		c.offer("tonight", func() -> Rect2: return hud.day_rect())
+		if not sim.caches.is_empty():
+			var at: Vector2i = sim.caches[0]["cell"]
+			c.offer("cache", func() -> Vector2: return to_screen.call(Vector2(at)))
+		if sim.crew > 0:
+			c.offer("crew", func() -> Rect2: return hud.tool_rect("crew"))
+		if sim.power_use() > sim.power_supply():
+			c.offer("power", func() -> Rect2: return hud.top_rect("power"))
+		if c.seen("build"):
+			c.offer("start", func() -> Rect2: return hud.start_rect())
+		if sim.weather != "clear":
+			c.offer("weather", func() -> Rect2: return hud.top_rect("weather"))
+	elif sim.phase == "night" and sim.n > 0:
+		c.offer("night", func() -> Vector2: return to_screen.call(sim.pos[0]) if sim.n > 0 else Vector2(320, 180))
+		if sim.night >= 2 and sim.kills > 30:
+			c.offer("dark", func() -> Vector2: return to_screen.call(Vector2(sim.beacon)))
+		for b: Dictionary in sim.bands:
+			if int(b.get("gathered", 0)) > 5:
+				var at: Vector2i = b["cell"]
+				c.offer("massing", func() -> Vector2: return to_screen.call(Vector2(at)))
+				break
+		if sim.night >= 3 and sim.kills > 100:
+			c.offer("killzone", func() -> Vector2: return to_screen.call(Vector2(sim.beacon)))
+		if sim.warlord_at.x > -100.0:
+			c.offer("overlord", func() -> Vector2: return to_screen.call(sim.warlord_at))
 
 
 ## Tells the music how things stand: night or day, how close the swarm is to
@@ -322,6 +366,12 @@ func _drain_sim() -> void:
 		if e[0] == "boom" and d < 25.0:
 			_shake = maxf(_shake, 3.5 * (1.0 - d / 25.0))
 	sim.events.clear()
+	for a: Dictionary in sim.ability_fx:
+		var anim := a.duplicate()
+		anim["t"] = 0.0
+		anim["seed"] = _rng.randi()
+		_anims.append(anim)
+	sim.ability_fx.clear()
 	if sim.phase != _last_phase:
 		var was := _last_phase
 		_last_phase = sim.phase
@@ -332,7 +382,7 @@ func _drain_sim() -> void:
 		if sim.phase == "won" or sim.phase == "lost":
 			_show_overlay(("[font_size=20][b]THE SHIP HAS LANDED[/b][/font_size]\n\nYou held the beacon for all %d nights." % Sim.NIGHTS) if sim.phase == "won"
 				else ("[font_size=20][b]THE BEACON WENT DARK[/b][/font_size]\n\nThe horde broke through on night %d." % sim.night))
-			_overlay_text.text += "\n\nAliens killed: %d\nAliens who fled: %d\n\n[color=#ffd23a]Click for a new game[/color]" % [sim.kills, sim.routs]
+			hud.overlay_text.text += "\n\nAliens killed: %d\nAliens who fled: %d\n\n[color=#ffd23a]Click for a new game[/color]" % [sim.kills, sim.routs]
 		_refresh_ui()
 
 
@@ -357,6 +407,8 @@ func _update_darkness(delta: float) -> void:
 		for f: Dictionary in sim._flares:
 			_dark.add_light(Vector2(f["p"]) * TILE + half, float(Sim.ABILITIES["flare"]["radius"]) * 1.3 * TILE, clampf(float(f["t"]), 0.0, 1.0))
 		for bl: Dictionary in sim._blasts:
+			if bl.has("roar"):
+				continue
 			_dark.add_light(Vector2(bl["p"]) * TILE + half, 3.5 * TILE, 1.0 - float(bl["t"]) / 0.6)
 		for f: Dictionary in sim._tracers:
 			_dark.add_light(Vector2(f["a"]) * TILE + half, 2.0 * TILE, 0.8)
@@ -379,7 +431,7 @@ func _upload() -> void:
 		if sim.fleeing[i]:
 			alpha = minf(alpha, clampf((Sim.SCATTER_SECONDS - sim.flee_t[i]) / Sim.FADE, 0.0, 1.0))
 		var scared := sim.fleeing[i] == 1
-		var sc := 1.9 if sim.boss[i] else 1.0
+		var sc := 3.0 if sim.boss[i] else 1.0
 		buf[k] = sc; buf[k + 1] = 0.0; buf[k + 2] = 0.0; buf[k + 3] = p.x * TILE + 8.0
 		buf[k + 4] = 0.0; buf[k + 5] = sc; buf[k + 6] = 0.0; buf[k + 7] = p.y * TILE + 4.0 - (sc - 1.0) * 6.0
 		var tint := 1.25 if scared else 1.0
@@ -399,7 +451,7 @@ func _upload() -> void:
 			blue = 3.0
 		buf[k + 8] = tint; buf[k + 9] = green; buf[k + 10] = blue; buf[k + 11] = alpha
 		buf[k + 12] = float((frame + i) % 2 + 4) if scared else float((frame + i) % 4)
-		buf[k + 13] = float(sim.kind[i])
+		buf[k + 13] = float(PawnAtlasScript.OVERLORD_ROW if sim.boss[i] else sim.kind[i])
 		buf[k + 14] = 1.0 if sim.pos[i].x < a.x else 0.0
 		buf[k + 15] = 0.0
 		k += 16
@@ -410,9 +462,30 @@ func _upload() -> void:
 ## comfort band, the four actions it weighs, what each would leave its stance
 ## at, how useful each is, and which it took.
 func _draw_inspector() -> void:
+	var i := alien_under_mouse()
+	if i >= 0:
+		var r := 7.0 * (2.0 if sim.boss[i] != 0 else 1.0)
+		_fx.draw_arc(sim.pos[i] * TILE + Vector2(8, 8), r, 0.0, TAU, 20, Color(1, 1, 1, 0.8), 1.0)
+
+
+## Where the mouse points in the world; tests can set `probe` (screen
+## position) instead, since a headless run has no mouse.
+var probe := Vector2.INF
+
+
+func mouse_screen() -> Vector2:
+	return probe if probe.is_finite() else get_viewport().get_mouse_position()
+
+
+func mouse_world() -> Vector2:
+	return get_canvas_transform().affine_inverse() * mouse_screen()
+
+
+## The alien nearest the mouse, within a tile and a half, or -1.
+func alien_under_mouse() -> int:
 	if sim.phase != "night" or sim.n == 0:
-		return
-	var m := get_global_mouse_position() / TILE - Vector2(0.5, 0.25)
+		return -1
+	var m := mouse_world() / TILE - Vector2(0.5, 0.25)
 	var best := -1
 	var best_d := 1.5 * 1.5
 	for i: int in range(sim.n):
@@ -420,38 +493,111 @@ func _draw_inspector() -> void:
 		if dd < best_d:
 			best_d = dd
 			best = i
-	if best < 0:
-		return
-	var at := sim.pos[best] * TILE + Vector2(8, 8)
-	_fx.draw_arc(at, 7.0, 0.0, TAU, 20, Color(1, 1, 1, 0.8), 1.0)
-	var z := camera.zoom.x
-	var o := at + Vector2(10, -10)
-	_fx.draw_set_transform(o, 0.0, Vector2.ONE / z * 2.0)
-	var font := ThemeDB.fallback_font
-	var w := 150.0
-	_fx.draw_rect(Rect2(0, 0, w, 86), Color(0.05, 0.06, 0.08, 0.85))
-	var kind_name: String = Sim.TYPE_NAMES[sim.kind[best]].trim_suffix("s")
-	var state := "fleeing" if sim.fleeing[best] else ("furious" if sim.fury[best] > 0.0 else ("scout" if sim.scout[best] != 0 else ""))
-	_fx.draw_string(font, Vector2(4, 10), "%s  %s" % [kind_name, state], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("#e8e8e8"))
-	# Stance bar with the comfort band.
-	var tgt := sim.comfort_target(best)
-	var bx := 4.0
-	var bw := w - 8.0
-	_fx.draw_rect(Rect2(bx, 14, bw, 6), Color(0.2, 0.2, 0.22))
-	var lo := clampf(tgt - Sim.STANCE_BAND, 0.0, 1.0)
-	var hi := clampf(tgt + Sim.STANCE_BAND, 0.0, 1.0)
-	_fx.draw_rect(Rect2(bx + lo * bw, 14, (hi - lo) * bw, 6), Color(0.3, 0.7, 0.4, 0.6))
-	_fx.draw_rect(Rect2(bx + sim.courage[best] * bw - 1, 12, 2, 10), Color("#ffd23a"))
-	_fx.draw_string(font, Vector2(4, 31), "stance %.2f   comfort %.2f" % [sim.courage[best], tgt], HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color("#b8b8b8"))
-	var y := 42.0
-	for opt: Dictionary in sim.evaluate(best):
-		var a: int = opt["act"]
-		var chosen: bool = a == sim.act[best] and not sim.fleeing[best]
-		var col := Color("#ffd23a") if chosen else (Color("#8fd09a") if opt["in_band"] else Color("#808080"))
-		var line := "%s %-13s -> %.2f  use %+.1f" % [">" if chosen else " ", Sim.ACT_NAMES[a], opt["stance"], opt["utility"]]
-		_fx.draw_string(font, Vector2(4, y), line, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, col)
-		y += 11.0
-	_fx.draw_set_transform(Vector2.ZERO)
+	return best
+
+
+## Burning flares: a plasma beacon on the ground, a white-cyan core in a
+## slowly turning hexagon, a pulse ring and a thin beam of light upward.
+## Hidden while the flare that lit it is still in the air.
+func _draw_flares() -> void:
+	var tm := map.time
+	for f: Dictionary in sim._flares:
+		var fp: Vector2 = Vector2(f["p"]) * TILE + Vector2(8, 8)
+		var in_air := false
+		for a: Dictionary in _anims:
+			if a["kind"] == "flare" and float(a["t"]) < FLARE_FLIGHT and Vector2(a["b"]).is_equal_approx(Vector2(f["p"])):
+				in_air = true
+		if in_air:
+			continue
+		var fade := clampf(float(f["t"]), 0.0, 1.0)
+		var r := float(Sim.ABILITIES["flare"]["radius"]) * TILE
+		# The pulse: a ring sweeping out to the flare's reach every second.
+		var ph := fmod(tm * 1.2, 1.0)
+		_fx.draw_arc(fp, r * ph, 0.0, TAU, 48, Color(PLASMA, 0.35 * (1.0 - ph) * fade), 1.0)
+		_fx.draw_arc(fp, r, 0.0, TAU, 64, Color(PLASMA_DEEP, 0.18 * fade), 1.0)
+		# The beam.
+		_fx.draw_line(fp, fp - Vector2(0, 40), Color(PLASMA, 0.25 * fade), 2.0)
+		_fx.draw_line(fp, fp - Vector2(0, 26), Color(1, 1, 1, 0.35 * fade), 1.0)
+		# A turning hexagon round the core.
+		var hex := PackedVector2Array()
+		for k: int in range(7):
+			hex.append(fp + Vector2.from_angle(tm * 2.0 + k * TAU / 6.0) * 5.0)
+		_fx.draw_polyline(hex, Color(PLASMA, 0.9 * fade), 1.0)
+		var flick := 1.0 + 0.3 * sin(tm * 37.0)
+		_fx.draw_circle(fp, 2.6 * flick, Color(PLASMA, fade))
+		_fx.draw_circle(fp, 1.3, Color(1, 1, 1, fade))
+
+
+## The flare in flight (an arcing plasma bolt with a trail, then a burst of
+## rings and sparks where it lands) and the charge (blue afterimages, two
+## crackling arcs along the path and a shockwave at the end).
+func _draw_ability_anims() -> void:
+	var rng := RandomNumberGenerator.new()
+	for an: Dictionary in _anims:
+		var a: Vector2 = Vector2(an["a"]) * TILE + Vector2(8, 8)
+		var b: Vector2 = Vector2(an["b"]) * TILE + Vector2(8, 8)
+		var t: float = an["t"]
+		rng.seed = int(an["seed"]) + int(t * 30.0)   # crackle changes 30 times a second
+		if an["kind"] == "flare":
+			if t < FLARE_FLIGHT:
+				var u := t / FLARE_FLIGHT
+				var lift := a.distance_to(b) * 0.35 + 10.0
+				for k: int in range(8):
+					var uu := maxf(0.0, u - k * 0.035)
+					var q := a.lerp(b, uu) - Vector2(0, 4.0 * lift * uu * (1.0 - uu))
+					_fx.draw_circle(q, 2.2 - k * 0.22, Color(PLASMA, 1.0 - k * 0.12))
+				var head := a.lerp(b, u) - Vector2(0, 4.0 * lift * u * (1.0 - u))
+				_fx.draw_circle(head, 1.2, Color.WHITE)
+			else:
+				var u := clampf((t - FLARE_FLIGHT) / 0.5, 0.0, 1.0)
+				for k: int in range(3):
+					var rr := (6.0 + 30.0 * u) * (1.0 - k * 0.22)
+					var hex := PackedVector2Array()
+					for j: int in range(7):
+						hex.append(b + Vector2.from_angle(j * TAU / 6.0 + k * 0.3) * rr)
+					_fx.draw_polyline(hex, Color(PLASMA, (1.0 - u) * (0.9 - k * 0.25)), 1.0)
+				for j: int in range(12):
+					var dir := Vector2.from_angle(j * TAU / 12.0 + float(int(an["seed"]) % 7))
+					var p0 := b + dir * (4.0 + 24.0 * u)
+					_fx.draw_line(p0, p0 + dir * 4.0 * (1.0 - u), Color(1, 1, 1, 1.0 - u), 1.0)
+		else:
+			var u := clampf(t / CHARGE_TIME, 0.0, 1.0)
+			var fade := 1.0 - u
+			# Afterimages of the keeper along the dash.
+			for k: int in range(5):
+				var q := a.lerp(b, k / 4.0)
+				_fx.draw_circle(q + Vector2(0, 2), 3.5, Color(PLASMA_DEEP, 0.35 * fade * (0.4 + k * 0.15)))
+			# Two arcs of lightning along the path, re-jittered each tick.
+			var dir := (b - a).normalized()
+			var side := dir.orthogonal()
+			for arc: int in range(2):
+				var pts := PackedVector2Array()
+				var steps := maxi(3, int(a.distance_to(b) / 6.0))
+				for k: int in range(steps + 1):
+					var q := a.lerp(b, float(k) / steps)
+					var j := 0.0 if k == 0 or k == steps else rng.randf_range(-4.0, 4.0)
+					pts.append(q + side * j)
+				_fx.draw_polyline(pts, Color(PLASMA, fade * (0.9 if arc == 0 else 0.5)), 1.0 if arc == 0 else 2.0)
+			# Speed lines either side.
+			for k: int in range(4):
+				var off := side * (k - 1.5) * 4.0
+				var s0 := a.lerp(b, u * 0.6) + off
+				_fx.draw_line(s0, s0 + dir * 10.0, Color(1, 1, 1, 0.5 * fade), 1.0)
+			# The shockwave where it stops.
+			var rr := 4.0 + 26.0 * u
+			_fx.draw_arc(b, rr, 0.0, TAU, 32, Color(PLASMA, fade), 2.0)
+			_fx.draw_arc(b, rr * 0.7, 0.0, TAU, 32, Color(1, 1, 1, 0.6 * fade), 1.0)
+
+
+func _update_anims(delta: float) -> void:
+	var i := 0
+	while i < _anims.size():
+		_anims[i]["t"] = float(_anims[i]["t"]) + delta
+		var life := FLARE_FLIGHT + 0.5 if _anims[i]["kind"] == "flare" else CHARGE_TIME
+		if float(_anims[i]["t"]) > life:
+			_anims.remove_at(i)
+		else:
+			i += 1
 
 
 ## Rain streaks, snowflakes or fog banks over the part of the map in view.
@@ -626,6 +772,10 @@ func _draw_fx() -> void:
 		var p: Vector2 = Vector2(bl["p"]) * TILE + Vector2(8, 8)
 		var f := float(bl["t"]) / 0.6
 		var rr := float(bl.get("r", 1.6)) * TILE * (0.4 + f)
+		if bl.has("roar"):
+			for w: int in range(3):
+				_fx.draw_arc(p, rr * (1.0 - w * 0.15), 0.0, TAU, 64, Color(0.9, 0.2, 0.15, 0.7 * (1.0 - f)), 2.0)
+			continue
 		_fx.draw_circle(p, rr, Color(0.75, 0.7, 0.62, 0.45 * (1.0 - f)))
 		_fx.draw_arc(p, rr, 0.0, TAU, 32, Color(0.95, 0.9, 0.8, 0.8 * (1.0 - f)), 2.0)
 	for c: Vector2i in sim.structures:
@@ -637,21 +787,19 @@ func _draw_fx() -> void:
 	if sim.phase == "night":
 		for i: int in range(sim.n):
 			if sim.boss[i]:
-				var wp := sim.pos[i] * TILE + Vector2(8, -18)
+				var wp := sim.pos[i] * TILE + Vector2(8, -34)
 				_fx.draw_rect(Rect2(wp - Vector2(13, 1), Vector2(26, 5)), INK)
 				_fx.draw_rect(Rect2(wp - Vector2(12, 0), Vector2(24.0 * sim.hp[i] / Sim.WARLORD_HP, 3)), Color("#d9643a"))
 				_fx.draw_arc(sim.pos[i] * TILE + Vector2(8, 8), Sim.WARLORD_RALLY * TILE, 0.0, TAU, 64, Color(0.85, 0.2, 0.15, 0.35), 1.0)
-	for f: Dictionary in sim._flares:
-		var fp: Vector2 = Vector2(f["p"]) * TILE + Vector2(8, 8)
-		_fx.draw_circle(fp, 3.0 + sin(map.time * 20.0), Color("#ffb347"))
-		_fx.draw_circle(fp, 1.5, Color.WHITE)
+	_draw_flares()
+	_draw_ability_anims()
 	# The keeper: a pawn in blue with a ring so you can always find them.
 	var kp: Vector2 = sim.keeper["pos"] * TILE + Vector2(8, 8)
 	if sim.keeper_down > 0.0:
 		kp = Vector2(-1000, -1000)
-	elif sim.keeper_hp < Sim.KEEPER_HP:
+	elif sim.keeper_hp < sim.keeper_max_hp():
 		_fx.draw_rect(Rect2(kp + Vector2(-8, -12), Vector2(16, 3)), INK)
-		_fx.draw_rect(Rect2(kp + Vector2(-7, -11), Vector2(14.0 * sim.keeper_hp / Sim.KEEPER_HP, 1)), Color("#5fd35f"))
+		_fx.draw_rect(Rect2(kp + Vector2(-7, -11), Vector2(14.0 * sim.keeper_hp / sim.keeper_max_hp(), 1)), Color("#5fd35f"))
 	_fx.draw_arc(kp + Vector2(0, 4), 7.0, 0.0, TAU, 24, Color("#3f74d8", 0.8), 1.0)
 	_fx.draw_circle(kp + Vector2(0, 6), 4.0, Color(0, 0, 0, 0.25))
 	_fx.draw_circle(kp + Vector2(0, 2), 4.6, INK)
@@ -721,253 +869,12 @@ func _draw_fx() -> void:
 # --- UI ----------------------------------------------------------------------------
 
 func _build_ui() -> void:
-	var layer := CanvasLayer.new()
-	add_child(layer)
-	var strip := ColorRect.new()
-	strip.color = Color(0.12, 0.115, 0.11, 0.92)
-	strip.size = Vector2(640, 18)
-	strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	layer.add_child(strip)
-	var bottom := ColorRect.new()
-	bottom.color = Color(0.12, 0.115, 0.11, 0.92)
-	bottom.position = Vector2(0, 318)
-	bottom.size = Vector2(640, 42)
-	bottom.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	layer.add_child(bottom)
-	_hud = Label.new()
-	_hud.position = Vector2(6, 2)
-	_hud.add_theme_font_size_override("font_size", 11)
-	_hud.add_theme_color_override("font_color", Palette.INK)
-	layer.add_child(_hud)
-	var bar := HBoxContainer.new()
-	bar.theme = _ui_theme()
-	bar.position = Vector2(6, 321)
-	bar.add_theme_constant_override("separation", 4)
-	layer.add_child(bar)
-	for spec: Array in [
-		["wall", "Wall %d" % Sim.BUILD["wall"]["cost"], _set_tool.bind("wall")],
-		["turret", "Turret %d" % Sim.BUILD["turret"]["cost"], _set_tool.bind("turret")],
-		["catapult", "Catapult %d" % Sim.BUILD["catapult"]["cost"], _set_tool.bind("catapult")],
-		["mg", "MG %d" % Sim.BUILD["mg"]["cost"], _set_tool.bind("mg")],
-		["light", "Light %d" % Sim.BUILD["light"]["cost"], _set_tool.bind("light")],
-		["mine", "Mine %d" % Sim.BUILD["mine"]["cost"], _set_tool.bind("mine")],
-		["repair", "Repair", _set_tool.bind("repair")],
-		["sell", "Sell", _set_tool.bind("sell")],
-		["generator", "Gen %d" % Sim.BUILD["generator"]["cost"], _set_tool.bind("generator")],
-		["crew", "Crew", _set_tool.bind("crew")],
-		["start", "Start night", func() -> void: sim._start_night()],
-		["pause", "Pause", _toggle_pause],
-		["speed", "1x", _toggle_speed],
-		["new", "New", _new_game],
-	]:
-		var b := Button.new()
-		b.text = spec[1]
-		b.focus_mode = Control.FOCUS_NONE
-		b.custom_minimum_size = Vector2(0, 18)
-		b.add_theme_font_size_override("font_size", 10)
-		b.pressed.connect(spec[2])
-		bar.add_child(b)
-		_buttons[spec[0]] = b
-	for t: String in ["wall", "turret", "catapult", "mg", "light", "mine", "repair", "sell", "generator", "crew"]:
-		_buttons[t].toggle_mode = true
-	_day_panel = _make_day_panel()
-	layer.add_child(_day_panel)
-	_help = _make_help_card()
-	layer.add_child(_help)
-	_overlay = PanelContainer.new()
-	var ostyle := StyleBoxFlat.new()
-	ostyle.bg_color = Color(0.04, 0.05, 0.08, 0.95)
-	ostyle.border_color = Color("#ffd23a")
-	ostyle.set_border_width_all(1)
-	ostyle.set_content_margin_all(14)
-	_overlay.add_theme_stylebox_override("panel", ostyle)
-	_overlay.position = Vector2(170, 90)
-	_overlay.custom_minimum_size = Vector2(300, 0)
-	_overlay_text = RichTextLabel.new()
-	_overlay_text.bbcode_enabled = true
-	_overlay_text.fit_content = true
-	_overlay_text.scroll_active = false
-	_overlay_text.custom_minimum_size = Vector2(272, 0)
-	_overlay_text.add_theme_font_size_override("normal_font_size", 10)
-	_overlay_text.add_theme_font_size_override("bold_font_size", 10)
-	_overlay_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_overlay.add_child(_overlay_text)
-	_overlay.visible = false
-	_overlay.gui_input.connect(func(e: InputEvent) -> void:
-		if e is InputEventMouseButton and e.pressed:
-			_overlay.visible = false
-			if sim.phase == "won" or sim.phase == "lost":
-				_new_game())
-	layer.add_child(_overlay)
-	var hint := Label.new()
-	hint.text = "H: how to play"
-	hint.position = Vector2(560, 3)
-	hint.add_theme_font_size_override("font_size", 10)
-	hint.add_theme_color_override("font_color", Color("#ffd23a"))
-	layer.add_child(hint)
-	_msg = Label.new()
-	_msg.position = Vector2(6, 342)
-	_msg.size = Vector2(628, 16)
-	_msg.add_theme_font_size_override("font_size", 10)
-	_msg.add_theme_color_override("font_color", Palette.INK)
-	layer.add_child(_msg)
-
-
-const HELP_TEXT := """[b]HOLD THE BEACON FOR 8 NIGHTS[/b]
-A rescue ship is coming, guided by your beacon. It lands after the eighth night. Until then an alien swarm comes every night, drawn by the beacon's signal. The swarm sends [color=#e8e08a]scouts[/color] (pale yellow) ahead to find your defences, and works out roughly where your guns must be from where its aliens die. Each spawn point's warband has its own temper (shown by day: bloodthirsty, steady or wary), and aliens walk at different paces. Reckless aliens go out of their way to wreck guns and lights they pass. Sometimes a slaughter makes the aliens around it [color=#e07a6a]furious[/color] (red flush) instead of afraid: they stop fearing and push through that same spot for a while. Aliens who get away (routed, or scouts back home) tell the horde what they saw: the more survivors, the more it knows next night (red on the map by day). Old knowledge fades, so moving your guns fools it. By day the panel at the top right shows who's coming tonight (the horde changes its makeup to answer your defences, more so when many survivors got back) and sells upgrades. On nights 4 and 8 a [color=#d47a6a]overlord[/color] comes: it never panics and rallies aliens round him (red circle). Kill it and the horde breaks. Each night a horde walks in from the map edges and heads for the beacon (centre). Every alien that touches it takes 1 HP. At 0 you lose.
-
-[b]DAY[/b]  (time is stopped, take your time)
-[color=#ff9a80]Red markers[/color] = where tonight's horde comes from. [color=#ff9a80]Red line[/color] = the route it will walk.
-[b]1[/b] Wall (2 scrap): blocks the way. The horde walks round it, or breaks it if the detour is long.
-[b]2[/b] Turret (30): shoots on its own at anything in its circle.
-[b]3[/b] Catapult (60): lobs a boulder into the thickest crowd in its big circle and sends bodies flying. Slow, and can't hit close (inner red ring).
-[b]4[/b] MG nest (70): a hail of fire at short range. Deadly on a packed lane, wasted in the open.
-[b]5[/b] Floodlight (40): lights up the dark, and aliens in its glow keep getting frightened.
-[b]6[/b] Mine (15): hidden; blows up the first alien to step on it, and its friends.
-[b]7[/b] Repair: restore a damaged building (the price shows by the cursor).   [b]8[/b] Sell: scrap back.
-[b]9[/b] Generator (60): power. Floodlights and MG nests need 2 power each; the beacon gives 4. Unpowered ones (red !) do nothing.
-[b]0[/b] Crew: click a gun to man it with a rescued survivor (fires 60% faster; the gunner dies if the gun falls). Crew not on guns repair buildings at night.
-[b]Scavenging:[/b] each day, crates of scrap (brown) and stranded survivors (blue, waving) appear around the map. Walk the keeper over them (right-click). Each crate makes noise and draws more aliens that night.
-Left-click places; hold and drag to build a line. Watch the red line bend as you build: lead the horde past your turrets.
-[b]Enter[/b] starts the night.
-
-[b]RAIDERS[/b]  [color=#c9b38a]grunt[/color] (the crowd)  [color=#d47a6a]brute[/color] (tough, smashes walls)  [color=#9fb27f]sniper[/color] (shoots your turrets from 5 tiles)  [color=#aab0bb]officer[/color] (calms the aliens round him: kill it first)  [color=#e39a52]sapper[/color] (from night 2: runs at a wall and blows it up)
-
-[b]NIGHT[/b]
-Turrets and your keeper (blue) fire on their own. Kills pay scrap and frighten nearby aliens; frightened ones turn pale, run for the edge and leave.
-Every alien has a personality from reckless to careful. Where they die and get shot, the ground turns [color=#ff9a80]red[/color] (danger): careful aliens reroute round it, reckless ones charge on.
-Your keeper can be hurt by aliens who reach them; at 0 they go down and get back up at the beacon after 8 s.
-Abilities: [b]1[/b] Flare (lights an area and scares everyone in it)  [b]2[/b] Charge (dash, bowling aliens over)  [b]3[/b] Fix (repairs buildings round the keeper).
-[b]Left-click[/b]: use the selected ability
-[b]Right-click[/b]: move the keeper    [b]Space[/b]: pause    [b]F[/b]: fast
-
-[b]WEATHER AND BRIDGES[/b]  Each night has weather, shown in the day panel. Fog: your guns reach a third less and lights are dimmer, but the swarm sees little and guesses badly where your guns are. Rain: the swarm is slowed, lights are dimmer. Snow: everyone is slowed and the river freezes, so the swarm can cross anywhere. Blow a bridge to close a route ([b]B[/b] over it, any time, or the Sell tool by day; 20 scrap). Anything on it falls into the river. Rebuild it by day with the Repair tool (60).
-
-[b]HOW THEY THINK[/b]  Each alien has a stance (how safe it feels) and a comfort zone. About once a second it weighs four moves: push on, take the careful route, hold back in the dark, or charge. It keeps the moves that would leave it feeling as safe as it likes, and picks the most useful of those. Shaken aliens hang back, steady ones push, and ones that feel too safe charge. Danger the swarm knows about, your lights and losses lower its stance; darkness, numbers, and seeing a building fall or your keeper drop raise it. Point at an alien at night to see its stance, its comfort zone (green), the moves it weighed and the one it took.
-
-Camera: WASD or arrows, mouse wheel to zoom, middle-drag to pan.  [b]N[/b]: new game
-
-[color=#ffd23a]Press H or click to close[/color]"""
-
-
-## Top right, by day: who's coming tonight and why, and upgrades to buy.
-func _make_day_panel() -> PanelContainer:
-	var panel := PanelContainer.new()
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.08, 0.075, 0.07, 0.88)
-	style.set_content_margin_all(5)
-	panel.add_theme_stylebox_override("panel", style)
-	panel.position = Vector2(470, 22)
-	panel.custom_minimum_size = Vector2(164, 0)
-	panel.theme = _ui_theme()
-	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 2)
-	panel.add_child(box)
-	_preview = Label.new()
-	_preview.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_preview.custom_minimum_size = Vector2(154, 0)
-	_preview.add_theme_font_size_override("font_size", 9)
-	_preview.add_theme_color_override("font_color", Color("#f0e6d8"))
-	box.add_child(_preview)
-	var head := Label.new()
-	head.text = "Upgrades"
-	head.add_theme_font_size_override("font_size", 9)
-	head.add_theme_color_override("font_color", Color("#ffd23a"))
-	box.add_child(head)
-	for k: String in Sim.UPGRADES:
-		var b := Button.new()
-		b.focus_mode = Control.FOCUS_NONE
-		b.add_theme_font_size_override("font_size", 9)
-		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.pressed.connect(func() -> void:
-			if sim.buy_upgrade(k):
-				_say("Bought: %s." % Sim.UPGRADES[k]["label"])
-			_refresh_ui())
-		box.add_child(b)
-		_upgrade_buttons[k] = b
-	return panel
-
-
-func _refresh_day_panel() -> void:
-	_day_panel.visible = sim.phase == "day"
-	if not _day_panel.visible:
-		return
-	var counts := sim.wave_counts()
-	var extra := roundi(Sim.WAVE_SIZE[sim.night - 1] * Sim.NOISE_PER_CACHE * sim.noise)
-	var lines: Array[String] = ["Power %d/%d   Crew %d (%d on guns)" % [sim.power_use(), sim.power_supply(), sim.crew, sim.manned.size()]]
-	lines.append("Night %d: ~%d aliens%s" % [sim.night, Sim.WAVE_SIZE[sim.night - 1] + extra, (" (+%d from noise)" % extra) if extra > 0 else ""])
-	for j: int in range(counts.size()):
-		if counts[j] > 0:
-			lines.append("  %d %s" % [counts[j], Sim.TYPE_NAMES[j]])
-	if sim.night in Sim.BOSS_NIGHTS:
-		lines.append("  and the OVERLORD")
-	if sim.wave_reason != "":
-		lines.append(sim.wave_reason)
-	lines.append(sim.weather_text())
-	_preview.text = "\n".join(lines)
-	for k: String in _upgrade_buttons:
-		var cost := sim.upgrade_cost(k)
-		var b: Button = _upgrade_buttons[k]
-		var lvl: int = sim.upgrades[k]
-		var pips := "■".repeat(lvl) + "□".repeat(int(Sim.UPGRADES[k]["max"]) - lvl)
-		b.text = "%s %s  %s" % [pips, Sim.UPGRADES[k]["label"], "max" if cost < 0 else str(cost)]
-		b.disabled = cost < 0 or sim.scrap < cost
+	hud = GameHud.new(self)
+	add_child(hud)
 
 
 func _show_overlay(bbcode: String) -> void:
-	_overlay_text.text = "[center]%s[/center]" % bbcode
-	_overlay.visible = true
-	_help.visible = false
-
-
-func _make_help_card() -> PanelContainer:
-	var panel := PanelContainer.new()
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.05, 0.06, 0.09, 0.93)
-	style.border_color = Color("#ffd23a")
-	style.set_border_width_all(1)
-	style.set_content_margin_all(8)
-	panel.add_theme_stylebox_override("panel", style)
-	panel.position = Vector2(80, 24)
-	panel.custom_minimum_size = Vector2(480, 0)
-	var text := RichTextLabel.new()
-	text.bbcode_enabled = true
-	text.fit_content = true
-	text.scroll_active = false
-	text.custom_minimum_size = Vector2(464, 0)
-	text.add_theme_font_size_override("normal_font_size", 9)
-	text.add_theme_font_size_override("bold_font_size", 9)
-	text.text = HELP_TEXT
-	text.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel.add_child(text)
-	panel.gui_input.connect(func(e: InputEvent) -> void:
-		if e is InputEventMouseButton and e.pressed:
-			panel.visible = false)
-	return panel
-
-
-## Flat dark panels and buttons, amber when selected.
-func _ui_theme() -> Theme:
-	var theme := Theme.new()
-	var states := {
-		"normal": [Color("#2e2c29"), Color("#4d4a45")],
-		"hover": [Color("#3b3935"), Color("#6b675f")],
-		"pressed": [Color("#5a4824"), Color("#d9a441")],
-		"hover_pressed": [Color("#66522a"), Color("#e6b552")],
-		"disabled": [Color("#262523"), Color("#3a3835")],
-	}
-	for state: String in states:
-		var sb := StyleBoxFlat.new()
-		sb.bg_color = states[state][0]
-		sb.border_color = states[state][1]
-		sb.set_border_width_all(1)
-		sb.content_margin_left = 6
-		sb.content_margin_right = 6
-		theme.set_stylebox(state, "Button", sb)
-	theme.set_color("font_color", "Button", Color("#e8e2d6"))
-	theme.set_color("font_pressed_color", "Button", Color("#fff3d6"))
-	theme.set_color("font_hover_color", "Button", Color.WHITE)
-	return theme
+	hud.show_overlay(bbcode)
 
 
 func _refresh_ui() -> void:
@@ -976,51 +883,11 @@ func _refresh_ui() -> void:
 	if cm != null and cm.show_grid != day:
 		cm.show_grid = day
 		cm.queue_redraw()
-	for t: String in ["wall", "turret", "catapult", "mg", "light", "mine", "repair", "sell", "generator", "crew", "start"]:
-		_buttons[t].visible = day
-	for t: String in ["wall", "turret", "catapult", "mg", "light", "mine", "repair", "sell", "generator", "crew"]:
-		_buttons[t].button_pressed = tool == t
-	_buttons["start"].text = "Start night %d" % sim.night
-	_buttons["pause"].visible = sim.phase == "night"
-	_buttons["speed"].visible = sim.phase == "night"
-	_buttons["pause"].text = "Resume" if _paused else "Pause"
-	_buttons["speed"].text = "%dx" % _speed
-	_refresh_day_panel()
-
-
-func _refresh_hud() -> void:
-	var left := Sim.NIGHTS - sim.night + (0 if sim.phase == "night" else 1)
-	var t := "Night %d/%d   Ship lands in %d night%s   Scrap %d   Beacon %d/%d" % [sim.night, Sim.NIGHTS, left, "" if left == 1 else "s", floori(sim.scrap), maxi(0, sim.beacon_hp), Sim.BEACON_HP]
-	if sim.phase == "night":
-		var scared := 0
-		for f: int in sim.fear:
-			scared += f
-		t += "   Aliens %d (+%d)   Panic %d   Kills %d" % [sim.n, sim.to_spawn, scared, sim.kills]
-		t += "   Keeper %s" % ("DOWN %ds" % ceili(sim.keeper_down) if sim.keeper_down > 0.0 else "%d/%d" % [ceili(sim.keeper_hp), int(Sim.KEEPER_HP)])
-	t += "   %d FPS" % Engine.get_frames_per_second()
-	_hud.text = t
-	if sim.phase == "day":
-		_refresh_day_panel()
-	var help := ""
-	match sim.phase:
-		"day":
-			help = "Left-click: %s   Right-click: move keeper   1-0: tools   Enter: night   WASD/wheel: camera" % (
-				tool if tool in ["sell", "repair"] else "build %s" % tool)
-		"night":
-			var parts: Array[String] = []
-			for k: Array in [["flare", "1 Flare"], ["charge", "2 Charge"], ["fix", "3 Fix"]]:
-				var cd := float(sim.cooldowns[k[0]])
-				var label: String = k[1] + (" %ds" % ceili(cd) if cd > 0.0 else "")
-				parts.append(("[%s]" % label) if ability == k[0] else label)
-			help = "%s   Left-click: use   Right-click: move keeper   Space: pause   F: speed 1-2-4-8x" % "  ".join(parts)
-		_:
-			help = "N: new game"
-	_msg.text = _note if _note_t > 0.0 else help
+	hud.refresh()
 
 
 func _say(text: String) -> void:
-	_note = text
-	_note_t = 6.0
+	hud.say(text)
 
 
 func _set_tool(t: String) -> void:
@@ -1065,7 +932,7 @@ func _apply_tool_inner(c: Vector2i) -> void:
 				sim._repair(c)
 		"crew":
 			if not sim.toggle_crew(c) and sim.crew == 0:
-				_say("No crew yet: rescue survivors (blue, waving) by walking the keeper to them.")
+				_say("No crew yet: rescue survivors (blue).")
 		_:
 			if sim.can_place(tool, c):
 				sim._place(tool, c)
@@ -1082,10 +949,12 @@ func _line(a: Vector2i, b: Vector2i) -> Array[Vector2i]:
 
 
 func _cell_under_mouse() -> Vector2i:
-	return Vector2i((get_global_mouse_position() / TILE).floor())
+	return Vector2i((mouse_world() / TILE).floor())
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if hud.title_screen.visible:
+		return
 	var motion := event as InputEventMouseMotion
 	if motion != null:
 		_hover = _cell_under_mouse()
@@ -1162,11 +1031,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_B:
 			if sim.bridge_at(_hover) >= 0:
 				if not sim.blow_bridge(_hover):
-					_say("Can't blow that: it's already down, or you need %d scrap." % Sim.BRIDGE_BLOW_COST)
+					_say("Needs %d scrap." % Sim.BRIDGE_BLOW_COST)
 		KEY_N:
 			_new_game()
 		KEY_H, KEY_F1:
-			_help.visible = not _help.visible
+			hud.toggle_help()
+		KEY_L:
+			hud.toggle_log()
 		KEY_EQUAL, KEY_KP_ADD:
 			_set_zoom(_zoom_index + 1)
 		KEY_MINUS, KEY_KP_SUBTRACT:

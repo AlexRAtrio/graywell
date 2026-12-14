@@ -1,0 +1,745 @@
+class_name GameHud
+extends CanvasLayer
+## Everything on screen that isn't the map: the top bar (beacon, night,
+## scrap, power, crew, weather; the swarm, kills and the keeper at night), the
+## tool bar (tools with icons, costs and hotkeys by day; abilities at night),
+## the message feed and log, tonight's panel with upgrades, the help card,
+## the title and end cards, and a tooltip for whatever building is under the
+## cursor. One theme for all of it, in the game's pixel style.
+
+const W := 640
+const H := 360
+const TOP := 20
+const BOTTOM := 42
+const FEED_LINES := 4
+const FEED_SECONDS := 9.0
+const LOG_MAX := 200
+
+const BG := Color("#23201c")
+const BG_DEEP := Color("#171512")
+const EDGE := Color("#5a5248")
+const EDGE_DARK := Color("#0d0c0b")
+const TEXT := Color("#efe8d2")
+const DIM := Color("#a39a8a")
+const AMBER := Color("#ffd23a")
+const RED := Color("#e0553a")
+const GREEN := Color("#86c46f")
+
+const TOOLS := [
+	["wall", "1", "wall", "Wall", "Blocks the way. The swarm walks round it, or breaks it when the detour is long. Drag to build a line."],
+	["turret", "2", "gun", "Gun pit", "Shoots on its own at anything in its circle."],
+	["catapult", "3", "catapult", "Catapult", "Lobs a boulder into the thickest crowd in its big circle. Slow, and can't hit close (inner red ring)."],
+	["mg", "4", "mg", "MG bunker", "A hail of fire at short range. Deadly on a packed lane, wasted in the open. Needs 2 power."],
+	["light", "5", "light", "Floodlight", "Lights up the dark; aliens in its glow keep getting frightened. Needs 2 power."],
+	["mine", "6", "mine", "Mine", "Hidden. Blows up the first alien to step on it, and those around it."],
+	["generator", "9", "generator", "Generator", "6 power for floodlights and MG bunkers. Spitters go for these first."],
+	["repair", "7", "repair", "Repair", "Restores a damaged building (price by the cursor). On a blown bridge: rebuild it (60)."],
+	["sell", "8", "sell", "Sell", "Scrap back for a building, scaled by its health. On a bridge: blow it up (20)."],
+	["crew", "0", "crew", "Crew", "Click a gun to man it with a rescued survivor: it fires 60% faster. Crew not on guns repair at night."],
+]
+const ABILITIES := [
+	["flare", "1", "flare", "Flare", "Lights an area for a few seconds and frightens everyone in it."],
+	["charge", "2", "charge", "Charge", "The keeper dashes at the cursor, bowling aliens over."],
+	["fix", "3", "fix", "Fix", "Repairs every building near the keeper by half."],
+]
+const WEATHER_ICON := {"clear": "moon", "fog": "fog", "rain": "rain", "snow": "snow"}
+
+var game: Node
+var help: PanelContainer
+var overlay: PanelContainer
+var overlay_text: RichTextLabel
+
+var _theme: Theme
+var _font: FontFile
+var _top: Dictionary = {}        # name -> Label
+var _beacon_bar: ProgressBar
+var _keeper_bar: ProgressBar
+var _night_group: Control
+var _tool_buttons := {}
+var _ability_buttons := {}
+var _start: Button
+var _pause: Button
+var _speed: Button
+var _hint: Label
+var _feed: VBoxContainer
+var _feed_items: Array = []      # [Label, seconds left]
+var _log: PanelContainer
+var _log_text: RichTextLabel
+var _log_lines: PackedStringArray = []
+var _day: PanelContainer
+var _day_title: Label
+var _day_weather: Label
+var _day_weather_icon: TextureRect
+var _day_rows: VBoxContainer
+var _day_reason: Label
+var _upgrade_buttons := {}
+var _tip: PanelContainer
+var _tip_text: Label
+var _pawns: ImageTexture
+
+
+func _init(p_game: Node) -> void:
+	game = p_game
+	layer = 10
+	_font = ThemeDB.fallback_font.duplicate() as FontFile
+	_font.antialiasing = TextServer.FONT_ANTIALIASING_NONE
+	_font.hinting = TextServer.HINTING_NORMAL
+	_font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+	_theme = _make_theme()
+	_pawns = PawnAtlas.build()
+	var root := Control.new()
+	root.size = Vector2(W, H)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.theme = _theme
+	add_child(root)
+	_build_top(root)
+	_build_bottom(root)
+	_build_feed(root)
+	_build_day(root)
+	_build_log(root)
+	_build_tip(root)
+	help = _build_help()
+	root.add_child(help)
+	overlay = _build_overlay()
+	root.add_child(overlay)
+
+
+# --- Theme ---------------------------------------------------------------------
+
+func _box(bg: Color, edge: Color, margin: int = 4) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = edge
+	sb.set_border_width_all(1)
+	sb.set_content_margin_all(margin)
+	# A dark line outside the light edge: the double outline of the sprites.
+	sb.shadow_color = EDGE_DARK
+	sb.shadow_size = 1
+	return sb
+
+
+func _make_theme() -> Theme:
+	var t := Theme.new()
+	t.default_font = _font
+	t.default_font_size = 10
+	t.set_stylebox("panel", "PanelContainer", _box(Color(BG, 0.95), EDGE, 5))
+	t.set_stylebox("panel", "Panel", _box(Color(BG, 0.95), EDGE, 0))
+	var states := {
+		"normal": [Color("#34302b"), EDGE],
+		"hover": [Color("#403a33"), Color("#8a7f70")],
+		"pressed": [Color("#5a4824"), AMBER],
+		"hover_pressed": [Color("#66522a"), AMBER],
+		"disabled": [Color("#201d1a"), Color("#38332d")],
+		"focus": [Color(0, 0, 0, 0), Color(0, 0, 0, 0)],
+	}
+	for s: String in states:
+		var sb := _box(states[s][0], states[s][1], 3)
+		if s == "focus":
+			sb.shadow_size = 0
+			sb.set_border_width_all(0)
+		t.set_stylebox(s, "Button", sb)
+	t.set_color("font_color", "Button", TEXT)
+	t.set_color("font_hover_color", "Button", Color.WHITE)
+	t.set_color("font_pressed_color", "Button", Color("#fff3d6"))
+	t.set_color("font_hover_pressed_color", "Button", Color("#fff3d6"))
+	t.set_color("font_disabled_color", "Button", Color("#6a645a"))
+	t.set_color("font_color", "Label", TEXT)
+	t.set_color("default_color", "RichTextLabel", TEXT)
+	t.set_stylebox("panel", "TooltipPanel", _box(BG_DEEP, AMBER, 4))
+	t.set_color("font_color", "TooltipLabel", TEXT)
+	t.set_font_size("font_size", "TooltipLabel", 10)
+	var bar_bg := StyleBoxFlat.new()
+	bar_bg.bg_color = BG_DEEP
+	bar_bg.border_color = EDGE_DARK
+	bar_bg.set_border_width_all(1)
+	t.set_stylebox("background", "ProgressBar", bar_bg)
+	var bar_fill := StyleBoxFlat.new()
+	bar_fill.bg_color = AMBER
+	t.set_stylebox("fill", "ProgressBar", bar_fill)
+	var scroll := StyleBoxFlat.new()
+	scroll.bg_color = BG_DEEP
+	t.set_stylebox("scroll", "VScrollBar", scroll)
+	var grab := StyleBoxFlat.new()
+	grab.bg_color = EDGE
+	t.set_stylebox("grabber", "VScrollBar", grab)
+	t.set_stylebox("grabber_highlight", "VScrollBar", grab)
+	t.set_stylebox("grabber_pressed", "VScrollBar", grab)
+	return t
+
+
+func _label(text: String, color: Color = TEXT, size: int = 10) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_color_override("font_color", color)
+	l.add_theme_font_size_override("font_size", size)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return l
+
+
+func _icon(name: String) -> TextureRect:
+	var r := TextureRect.new()
+	r.texture = UiIcons.get_icon(name)
+	r.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+	r.custom_minimum_size = Vector2(11, 11)
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return r
+
+
+func _bar(color: Color, width: float) -> ProgressBar:
+	var b := ProgressBar.new()
+	b.show_percentage = false
+	b.custom_minimum_size = Vector2(width, 7)
+	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var fill := StyleBoxFlat.new()
+	fill.bg_color = color
+	b.add_theme_stylebox_override("fill", fill)
+	b.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return b
+
+
+# --- Top bar -------------------------------------------------------------------
+
+func _build_top(root: Control) -> void:
+	var panel := Panel.new()
+	panel.position = Vector2(0, 0)
+	panel.size = Vector2(W, TOP)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(panel)
+	var row := HBoxContainer.new()
+	row.position = Vector2(5, 2)
+	row.size = Vector2(W - 10, TOP - 4)
+	row.add_theme_constant_override("separation", 4)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(row)
+	row.add_child(_icon("beacon"))
+	_beacon_bar = _bar(AMBER, 44)
+	row.add_child(_beacon_bar)
+	_top["beacon"] = _label("")
+	row.add_child(_top["beacon"])
+	row.add_child(_sep())
+	row.add_child(_icon("night"))
+	_top["night"] = _label("")
+	row.add_child(_top["night"])
+	row.add_child(_sep())
+	row.add_child(_icon("scrap"))
+	_top["scrap"] = _label("", AMBER)
+	row.add_child(_top["scrap"])
+	row.add_child(_sep())
+	row.add_child(_icon("power"))
+	_top["power"] = _label("")
+	row.add_child(_top["power"])
+	row.add_child(_icon("crew"))
+	_top["crew"] = _label("")
+	row.add_child(_top["crew"])
+	row.add_child(_sep())
+	_top["weather_icon"] = _icon("moon")
+	row.add_child(_top["weather_icon"])
+	_top["weather"] = _label("")
+	row.add_child(_top["weather"])
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(spacer)
+	# Night only: the swarm, kills and the keeper.
+	var night := HBoxContainer.new()
+	night.add_theme_constant_override("separation", 4)
+	night.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	night.add_child(_icon("alien"))
+	_top["aliens"] = _label("")
+	night.add_child(_top["aliens"])
+	night.add_child(_icon("skull"))
+	_top["kills"] = _label("")
+	night.add_child(_top["kills"])
+	night.add_child(_icon("heart"))
+	_keeper_bar = _bar(Color("#5aa0e0"), 30)
+	night.add_child(_keeper_bar)
+	_top["keeper"] = _label("", DIM, 9)
+	night.add_child(_top["keeper"])
+	row.add_child(night)
+	_night_group = night
+	row.add_child(_small_button("log", "Message log (L)", toggle_log))
+	row.add_child(_small_button("help", "How to play (H)", toggle_help))
+
+
+func _sep() -> Control:
+	var c := ColorRect.new()
+	c.color = EDGE
+	c.custom_minimum_size = Vector2(1, 12)
+	c.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return c
+
+
+func _small_button(icon: String, tip: String, action: Callable) -> Button:
+	var b := Button.new()
+	b.icon = UiIcons.get_icon(icon)
+	b.tooltip_text = tip
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(16, 15)
+	b.add_theme_constant_override("h_separation", 0)
+	b.pressed.connect(action)
+	return b
+
+
+# --- Bottom bar ----------------------------------------------------------------
+
+func _build_bottom(root: Control) -> void:
+	var panel := Panel.new()
+	panel.position = Vector2(0, H - BOTTOM)
+	panel.size = Vector2(W, BOTTOM)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(panel)
+	var row := HBoxContainer.new()
+	row.position = Vector2(4, H - BOTTOM + 4)
+	row.add_theme_constant_override("separation", 3)
+	root.add_child(row)
+	for spec: Array in TOOLS:
+		var cost: int = int(Sim().BUILD[spec[0]]["cost"]) if Sim().BUILD.has(spec[0]) else -1
+		var b := _tool_button(spec, cost)
+		b.toggle_mode = true
+		b.pressed.connect(func() -> void: game._set_tool(spec[0]))
+		row.add_child(b)
+		_tool_buttons[spec[0]] = b
+	for spec: Array in ABILITIES:
+		var b := _tool_button(spec, -1)
+		b.toggle_mode = true
+		b.pressed.connect(func() -> void:
+			game.ability = spec[0]
+			game._sfx.play("click")
+			refresh())
+		row.add_child(b)
+		_ability_buttons[spec[0]] = b
+	_start = Button.new()
+	_start.focus_mode = Control.FOCUS_NONE
+	_start.icon = UiIcons.get_icon("night")
+	_start.custom_minimum_size = Vector2(108, 34)
+	_start.position = Vector2(W - 112, H - BOTTOM + 4)
+	_start.tooltip_text = "Start the night (Enter)"
+	_start.add_theme_color_override("font_color", AMBER)
+	_start.pressed.connect(func() -> void: game.sim._start_night())
+	root.add_child(_start)
+	_pause = Button.new()
+	_pause.focus_mode = Control.FOCUS_NONE
+	_pause.icon = UiIcons.get_icon("pause")
+	_pause.custom_minimum_size = Vector2(52, 34)
+	_pause.position = Vector2(W - 112, H - BOTTOM + 4)
+	_pause.tooltip_text = "Pause (Space)"
+	_pause.pressed.connect(func() -> void: game._toggle_pause())
+	root.add_child(_pause)
+	_speed = Button.new()
+	_speed.focus_mode = Control.FOCUS_NONE
+	_speed.icon = UiIcons.get_icon("speed")
+	_speed.custom_minimum_size = Vector2(52, 34)
+	_speed.position = Vector2(W - 56, H - BOTTOM + 4)
+	_speed.tooltip_text = "Speed 1x, 2x, 4x, 8x (F)"
+	_speed.pressed.connect(func() -> void: game._toggle_speed())
+	root.add_child(_speed)
+	_hint = _label("", DIM, 9)
+	_hint.position = Vector2(W - 330, H - BOTTOM - 13)
+	_hint.size = Vector2(326, 12)
+	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	root.add_child(_hint)
+
+
+## A square button: the icon, the cost or name under it, the hotkey in the
+## corner, a tooltip with what it does.
+func _tool_button(spec: Array, cost: int) -> Button:
+	var b := Button.new()
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(36, 34)
+	b.tooltip_text = "%s [%s]%s\n%s" % [spec[3], spec[1], ("   %d scrap" % cost) if cost >= 0 else "", spec[4]]
+	var icon := _icon(spec[2])
+	icon.position = Vector2(12, 5)
+	icon.size = Vector2(11, 11)
+	b.add_child(icon)
+	var caption := _label(str(cost) if cost >= 0 else String(spec[3]).left(6), TEXT, 9)
+	caption.position = Vector2(0, 18)
+	caption.size = Vector2(36, 13)
+	caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	if cost >= 0:
+		caption.add_theme_color_override("font_color", AMBER)
+	b.add_child(caption)
+	b.set_meta("caption", caption)
+	var key := _label(spec[1], DIM, 8)
+	key.position = Vector2(2, 0)
+	b.add_child(key)
+	return b
+
+
+static func Sim() -> GDScript:
+	return HordeSim
+
+
+# --- Message feed and log ----------------------------------------------------
+
+func _build_feed(root: Control) -> void:
+	_feed = VBoxContainer.new()
+	_feed.position = Vector2(6, H - BOTTOM - 14 - FEED_LINES * 13)
+	_feed.size = Vector2(300, FEED_LINES * 13)
+	_feed.alignment = BoxContainer.ALIGNMENT_END
+	_feed.add_theme_constant_override("separation", 1)
+	_feed.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_feed)
+
+
+func _build_log(root: Control) -> void:
+	_log = PanelContainer.new()
+	_log.position = Vector2(6, TOP + 6)
+	_log.size = Vector2(330, H - TOP - BOTTOM - 30)
+	_log.custom_minimum_size = _log.size
+	var box := VBoxContainer.new()
+	_log.add_child(box)
+	box.add_child(_label("MESSAGES", AMBER))
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	box.add_child(scroll)
+	_log_text = RichTextLabel.new()
+	_log_text.bbcode_enabled = true
+	_log_text.fit_content = true
+	_log_text.scroll_active = false
+	_log_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_log_text.add_theme_font_size_override("normal_font_size", 9)
+	scroll.add_child(_log_text)
+	_log.visible = false
+	root.add_child(_log)
+
+
+func say(text: String) -> void:
+	var stamp := "N%d" % game.sim.night if game.sim != null else ""
+	_log_lines.append("[color=#a39a8a]%s[/color]  %s" % [stamp, text])
+	if _log_lines.size() > LOG_MAX:
+		_log_lines = _log_lines.slice(_log_lines.size() - LOG_MAX)
+	if _log.visible:
+		_log_text.text = "\n".join(_log_lines)
+	var l := _label(text, TEXT, 10)
+	l.add_theme_color_override("font_shadow_color", EDGE_DARK)
+	l.add_theme_constant_override("shadow_offset_x", 1)
+	l.add_theme_constant_override("shadow_offset_y", 1)
+	l.autowrap_mode = TextServer.AUTOWRAP_OFF
+	l.clip_text = true
+	l.custom_minimum_size = Vector2(300, 0)
+	_feed.add_child(l)
+	_feed_items.append([l, FEED_SECONDS])
+	while _feed_items.size() > FEED_LINES:
+		var old: Label = _feed_items.pop_front()[0]
+		old.queue_free()
+
+
+func toggle_log() -> void:
+	_log.visible = not _log.visible
+	if _log.visible:
+		_log_text.text = "\n".join(_log_lines)
+
+
+func toggle_help() -> void:
+	help.visible = not help.visible
+
+
+# --- Tonight panel -------------------------------------------------------------
+
+func _build_day(root: Control) -> void:
+	_day = PanelContainer.new()
+	_day.position = Vector2(W - 176, TOP + 5)
+	_day.custom_minimum_size = Vector2(170, 0)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 2)
+	_day.add_child(box)
+	_day_title = _label("", AMBER)
+	box.add_child(_day_title)
+	var wrow := HBoxContainer.new()
+	_day_weather_icon = _icon("moon")
+	_day_weather_icon.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	wrow.add_child(_day_weather_icon)
+	_day_weather = _label("", Color("#cfe0ea"), 9)
+	_day_weather.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_day_weather.custom_minimum_size = Vector2(146, 0)
+	wrow.add_child(_day_weather)
+	box.add_child(wrow)
+	_day_rows = VBoxContainer.new()
+	_day_rows.add_theme_constant_override("separation", 0)
+	box.add_child(_day_rows)
+	_day_reason = _label("", Color("#ff9a80"), 9)
+	_day_reason.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_day_reason.custom_minimum_size = Vector2(160, 0)
+	box.add_child(_day_reason)
+	box.add_child(_label("UPGRADES", AMBER))
+	for k: String in HordeSim.UPGRADES:
+		var b := Button.new()
+		b.focus_mode = Control.FOCUS_NONE
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.add_theme_font_size_override("font_size", 9)
+		b.pressed.connect(func() -> void:
+			if game.sim.buy_upgrade(k):
+				say("Bought: %s." % HordeSim.UPGRADES[k]["label"])
+				game._sfx.play("place")
+			refresh())
+		box.add_child(b)
+		_upgrade_buttons[k] = b
+	root.add_child(_day)
+
+
+func _pawn_icon(kind: int) -> TextureRect:
+	var at := AtlasTexture.new()
+	at.atlas = _pawns
+	at.region = Rect2(0, kind * PawnAtlas.CELL_H, PawnAtlas.CELL_W, PawnAtlas.CELL_H)
+	var r := TextureRect.new()
+	r.texture = at
+	r.custom_minimum_size = Vector2(14, 16)
+	r.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return r
+
+
+func _refresh_day() -> void:
+	var sim: HordeSim = game.sim
+	_day.visible = sim.phase == "day" and not help.visible
+	if not _day.visible:
+		return
+	var extra := roundi(HordeSim.WAVE_SIZE[sim.night - 1] * HordeSim.NOISE_PER_CACHE * sim.noise)
+	_day_title.text = "TONIGHT  ·  night %d of %d" % [sim.night, HordeSim.NIGHTS]
+	_day_weather_icon.texture = UiIcons.get_icon(WEATHER_ICON.get(sim.weather, "moon"))
+	_day_weather.text = sim.weather_text()
+	for c: Node in _day_rows.get_children():
+		c.queue_free()
+	var total := _label("~%d aliens%s" % [HordeSim.WAVE_SIZE[sim.night - 1] + extra, ("  (+%d from noise)" % extra) if extra > 0 else ""], TEXT, 10)
+	_day_rows.add_child(total)
+	var counts := sim.wave_counts()
+	for j: int in range(counts.size()):
+		if counts[j] <= 0:
+			continue
+		var r := HBoxContainer.new()
+		r.add_theme_constant_override("separation", 3)
+		r.add_child(_pawn_icon(j))
+		r.add_child(_label("%d %s" % [counts[j], HordeSim.TYPE_NAMES[j]], DIM, 9))
+		_day_rows.add_child(r)
+	if sim.night in HordeSim.BOSS_NIGHTS:
+		_day_rows.add_child(_label("and the OVERLORD", RED, 9))
+	_day_reason.text = sim.wave_reason
+	_day_reason.visible = sim.wave_reason != ""
+	for k: String in _upgrade_buttons:
+		var cost := sim.upgrade_cost(k)
+		var b: Button = _upgrade_buttons[k]
+		var lvl: int = sim.upgrades[k]
+		var pips := "■".repeat(lvl) + "□".repeat(int(HordeSim.UPGRADES[k]["max"]) - lvl)
+		b.text = "%s  %s   %s" % [pips, HordeSim.UPGRADES[k]["label"], "max" if cost < 0 else str(cost)]
+		b.disabled = cost < 0 or sim.scrap < cost
+
+
+# --- Tooltip for buildings under the cursor ----------------------------------
+
+func _build_tip(root: Control) -> void:
+	_tip = PanelContainer.new()
+	_tip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tip.add_theme_stylebox_override("panel", _box(BG_DEEP, EDGE, 3))
+	_tip_text = _label("", TEXT, 9)
+	_tip.add_child(_tip_text)
+	_tip.visible = false
+	root.add_child(_tip)
+
+
+const KIND_NAMES := {"wall": "Wall", "turret": "Gun pit", "mg": "MG bunker", "catapult": "Catapult",
+	"light": "Floodlight", "generator": "Generator"}
+
+
+func _refresh_tip() -> void:
+	var sim: HordeSim = game.sim
+	var c: Vector2i = game._hover
+	var mouse := get_viewport().get_mouse_position()
+	var text := ""
+	if sim.structures.has(c) and mouse.y > TOP and mouse.y < H - BOTTOM:
+		var st: Dictionary = sim.structures[c]
+		var kind: String = st["kind"]
+		text = "%s   %d/%d" % [KIND_NAMES.get(kind, kind), ceili(float(st["hp"])), int(st["max_hp"])]
+		if HordeSim.POWER_USE.has(kind):
+			text += "\n" + ("powered" if sim.is_powered(c) else "NO POWER: build a generator")
+		if sim.manned.has(c):
+			text += "\nmanned: fires faster"
+		if c == sim.marked:
+			text += "\nThe swarm remembers this one"
+	elif sim.bridge_at(c) >= 0:
+		text = "Bridge (blown)" if sim.bridge_is_blown(sim.bridge_at(c)) else "Bridge: B to blow it (20)"
+	_tip.visible = text != ""
+	if _tip.visible:
+		_tip_text.text = text
+		_tip.reset_size()
+		_tip.position = (mouse + Vector2(12, 10)).clamp(Vector2.ZERO, Vector2(W, H) - _tip.size)
+
+
+# --- Help, title and end cards ---------------------------------------------
+
+func _build_help() -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _box(Color(BG_DEEP, 0.97), AMBER, 8))
+	panel.position = Vector2(60, TOP + 8)
+	panel.custom_minimum_size = Vector2(W - 120, H - TOP - BOTTOM - 16)
+	panel.size = panel.custom_minimum_size
+	var box := VBoxContainer.new()
+	panel.add_child(box)
+	var head := HBoxContainer.new()
+	head.add_child(_label("HOW TO PLAY", AMBER, 11))
+	var sp := Control.new()
+	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(sp)
+	var close := Button.new()
+	close.text = "Close (H)"
+	close.focus_mode = Control.FOCUS_NONE
+	close.pressed.connect(func() -> void: panel.visible = false)
+	head.add_child(close)
+	box.add_child(head)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	box.add_child(scroll)
+	var text := RichTextLabel.new()
+	text.bbcode_enabled = true
+	text.fit_content = true
+	text.scroll_active = false
+	text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	text.add_theme_font_size_override("normal_font_size", 9)
+	text.add_theme_font_size_override("bold_font_size", 9)
+	text.text = HELP_TEXT
+	scroll.add_child(text)
+	return panel
+
+
+func _build_overlay() -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _box(Color(BG_DEEP, 0.97), AMBER, 14))
+	panel.custom_minimum_size = Vector2(320, 0)
+	overlay_text = RichTextLabel.new()
+	overlay_text.bbcode_enabled = true
+	overlay_text.fit_content = true
+	overlay_text.scroll_active = false
+	overlay_text.custom_minimum_size = Vector2(292, 0)
+	overlay_text.add_theme_font_size_override("normal_font_size", 10)
+	overlay_text.add_theme_font_size_override("bold_font_size", 10)
+	overlay_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(overlay_text)
+	panel.visible = false
+	panel.gui_input.connect(func(e: InputEvent) -> void:
+		if e is InputEventMouseButton and e.pressed:
+			panel.visible = false
+			if game.sim.phase == "won" or game.sim.phase == "lost":
+				game._new_game())
+	return panel
+
+
+func show_overlay(bbcode: String) -> void:
+	overlay_text.text = "[center]%s[/center]" % bbcode
+	overlay.visible = true
+	help.visible = false
+	overlay.reset_size()
+	overlay.position = ((Vector2(W, H) - overlay.size) / 2.0).round()
+
+
+# --- Refresh -------------------------------------------------------------------
+
+## After anything changes: which buttons show, which are selected.
+func refresh() -> void:
+	var sim: HordeSim = game.sim
+	if sim == null:
+		return
+	var day := sim.phase == "day"
+	var night := sim.phase == "night"
+	for t: String in _tool_buttons:
+		var b: Button = _tool_buttons[t]
+		b.visible = day
+		b.button_pressed = game.tool == t
+	for a: String in _ability_buttons:
+		var b: Button = _ability_buttons[a]
+		b.visible = night
+		b.button_pressed = game.ability == a
+	_start.visible = day
+	_start.text = "Start night %d" % sim.night
+	_pause.visible = night
+	_speed.visible = night
+	_pause.modulate = AMBER if game._paused else Color.WHITE
+	_pause.tooltip_text = "Resume (Space)" if game._paused else "Pause (Space)"
+	_speed.text = "%dx" % game._speed
+	_refresh_day()
+
+
+## Every frame: numbers, cooldowns, the feed fading, the tooltip.
+func tick(delta: float) -> void:
+	var sim: HordeSim = game.sim
+	if sim == null:
+		return
+	_beacon_bar.max_value = HordeSim.BEACON_HP
+	_beacon_bar.value = maxi(0, sim.beacon_hp)
+	_top["beacon"].text = str(maxi(0, sim.beacon_hp))
+	var left := HordeSim.NIGHTS - sim.night + (0 if sim.phase == "night" else 1)
+	_top["night"].text = "Night %d/%d · ship in %d" % [sim.night, HordeSim.NIGHTS, left]
+	_top["scrap"].text = str(floori(sim.scrap))
+	var use := sim.power_use()
+	var supply := sim.power_supply()
+	_top["power"].text = "%d/%d" % [use, supply]
+	_top["power"].add_theme_color_override("font_color", RED if use > supply else TEXT)
+	_top["crew"].text = "%d" % sim.crew if sim.manned.is_empty() else "%d (%d on guns)" % [sim.crew, sim.manned.size()]
+	_top["weather_icon"].texture = UiIcons.get_icon(WEATHER_ICON.get(sim.weather, "moon"))
+	_top["weather"].text = String(sim.weather).capitalize() + ("" if sim.phase == "night" else " tonight")
+	var night := sim.phase == "night"
+	_night_group.visible = night
+	if night:
+		_top["aliens"].text = "%d" % sim.n + ("  +%d" % sim.to_spawn if sim.to_spawn > 0 else "")
+		_top["kills"].text = str(sim.kills)
+		_keeper_bar.max_value = HordeSim.KEEPER_HP
+		_keeper_bar.value = maxf(0.0, sim.keeper_hp) if sim.keeper_down <= 0.0 else 0.0
+		_top["keeper"].text = "down %ds" % ceili(sim.keeper_down) if sim.keeper_down > 0.0 else ""
+		for spec: Array in ABILITIES:
+			var cd := float(sim.cooldowns[spec[0]])
+			var b: Button = _ability_buttons[spec[0]]
+			(b.get_meta("caption") as Label).text = "%ds" % ceili(cd) if cd > 0.0 else String(spec[3])
+			b.modulate = Color(0.6, 0.6, 0.6) if cd > 0.0 else Color.WHITE
+	# The feed: each line fades out over its last second.
+	var i := 0
+	while i < _feed_items.size():
+		_feed_items[i][1] -= delta
+		var l: Label = _feed_items[i][0]
+		l.modulate.a = clampf(float(_feed_items[i][1]), 0.0, 1.0)
+		if float(_feed_items[i][1]) <= 0.0:
+			l.queue_free()
+			_feed_items.remove_at(i)
+		else:
+			i += 1
+	_hint.text = _hint_text()
+	_refresh_tip()
+	if sim.phase == "day" and Engine.get_process_frames() % 15 == 0:
+		_refresh_day()
+
+
+func _hint_text() -> String:
+	var sim: HordeSim = game.sim
+	match sim.phase:
+		"day":
+			return "Left-click: %s · drag for a line · right-click: move keeper · Enter: night" % (
+				game.tool if game.tool in ["sell", "repair", "crew"] else "build")
+		"night":
+			if game._paused:
+				return "Paused · Space to resume · hover an alien to see its mind"
+			return "Left-click: %s · right-click: move keeper · hover an alien to see its mind" % game.ability
+	return "N: new game"
+
+
+const HELP_TEXT := """[b]HOLD THE BEACON FOR 8 NIGHTS[/b]
+A rescue ship is coming, guided by your beacon, and lands after the eighth night. Every night an alien swarm walks in from the map edges and heads for the beacon. Each one that touches it takes 1 HP; at 0 you lose.
+
+[b]DAY[/b]  (time is stopped)
+[color=#ff9a80]Red markers[/color] show where tonight's swarm comes from, the [color=#ff9a80]red line[/color] the route it will walk. Watch it bend as you build, and lead it past your guns. The [color=#ffd23a]Tonight[/color] panel shows who's coming, the weather, and sells upgrades.
+[b]1[/b] Wall (2)  [b]2[/b] Gun pit (40)  [b]3[/b] Catapult (60)  [b]4[/b] MG bunker (70, 2 power)  [b]5[/b] Floodlight (40, 2 power)  [b]6[/b] Mine (15)  [b]9[/b] Generator (60, +6 power)  [b]7[/b] Repair  [b]8[/b] Sell  [b]0[/b] Crew
+Hover a tool for what it does. Left-click places, hold and drag for a line. The beacon gives 4 power; unpowered buildings (red !) do nothing.
+[b]Scavenging:[/b] crates of scrap (brown) and stranded survivors (blue, waving) appear each day. Walk the keeper over them (right-click). Crates make noise: more aliens that night. Survivors become crew: man a gun (fires 60% faster) or repair at night.
+
+[b]NIGHT[/b]
+Guns and your keeper (blue) fire on their own. Kills pay scrap and frighten nearby aliens; frightened ones turn pale and run.
+Abilities: [b]1[/b] Flare (lights and scares an area)  [b]2[/b] Charge (dash through them)  [b]3[/b] Fix (repairs buildings near the keeper). Left-click uses, right-click moves the keeper. [b]Space[/b] pauses, [b]F[/b] speed 1-2-4-8x.
+The keeper can be hurt; at 0 they go down for 8 s.
+
+[b]THE SWARM[/b]  [color=#b8c98f]drone[/color] (the mass)  [color=#a07cc0]crusher[/color] (tough, smashes walls)  [color=#d8e03a]spitter[/color] (spits at buildings from 5 tiles: generators first)  [color=#e0409a]overseer[/color] (steadies those round it: kill it first)  [color=#ff9a2a]bloater[/color] (from night 2: bursts against walls). On nights 4 and 8 the [color=#e0553a]overlord[/color]: it never panics and rallies the others. Kill it and the swarm breaks.
+It sends [color=#e8e08a]scouts[/color] (pale yellow), guesses where your guns are from where it dies, and those who get away tell the rest: next night it knows more (red on the map by day) and changes its makeup to answer your build. From night 2 warbands mass out of range ("massing") and charge together, one may feint, and the swarm shifts toward the side where it loses fewest. A slaughter can make survivors [color=#e07a6a]furious[/color] instead of afraid.
+
+[b]HOW THEY THINK[/b]  Each alien has a stance (how safe it feels) and a comfort zone. About once a second it weighs four moves: push on, take the careful route, hold back in the dark, or charge, and picks the most useful one that keeps it feeling as safe as it likes. Shaken aliens hang back, steady ones push, ones that feel too safe charge. Point at an alien at night to see its mind.
+
+[b]WEATHER AND BRIDGES[/b]  Fog: guns reach a third less and lights dim, but the swarm sees little. Rain: the swarm is slowed, lights dim. Snow: everyone is slowed and the river freezes, so it can cross anywhere. [b]B[/b] over a bridge blows it (20); whoever is on it drowns. Rebuild by day with Repair (60).
+
+[b]Camera[/b]: WASD or arrows, mouse wheel to zoom, middle-drag to pan.  [b]L[/b]: message log  [b]H[/b]: this card  [b]N[/b]: new game"""

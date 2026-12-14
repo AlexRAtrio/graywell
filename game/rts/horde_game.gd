@@ -124,12 +124,12 @@ func _setup_multimesh() -> void:
 	var shader := Shader.new()
 	shader.code = """
 shader_type canvas_item;
-// Atlas of 6 x 4 cells: column = frame, row = alien type. Custom data:
+// Atlas of 6 x 6 cells: column = frame, row = alien type. Custom data:
 // x = column, y = row, z = 1 to flip horizontally.
 void vertex() {
 	vec2 uv = UV;
 	if (INSTANCE_CUSTOM.z > 0.5) { uv.x = 1.0 - uv.x; }
-	UV = (uv + INSTANCE_CUSTOM.xy) / vec2(6.0, 5.0);
+	UV = (uv + INSTANCE_CUSTOM.xy) / vec2(6.0, 6.0);
 }
 """
 	mat.shader = shader
@@ -345,6 +345,8 @@ func _update_darkness(delta: float) -> void:
 		for f: Dictionary in sim._flares:
 			_dark.add_light(Vector2(f["p"]) * TILE + half, float(Sim.ABILITIES["flare"]["radius"]) * 1.3 * TILE, clampf(float(f["t"]), 0.0, 1.0))
 		for bl: Dictionary in sim._blasts:
+			if bl.has("roar"):
+				continue
 			_dark.add_light(Vector2(bl["p"]) * TILE + half, 3.5 * TILE, 1.0 - float(bl["t"]) / 0.6)
 		for f: Dictionary in sim._tracers:
 			_dark.add_light(Vector2(f["a"]) * TILE + half, 2.0 * TILE, 0.8)
@@ -367,7 +369,7 @@ func _upload() -> void:
 		if sim.fleeing[i]:
 			alpha = minf(alpha, clampf((Sim.SCATTER_SECONDS - sim.flee_t[i]) / Sim.FADE, 0.0, 1.0))
 		var scared := sim.fleeing[i] == 1
-		var sc := 1.9 if sim.boss[i] else 1.0
+		var sc := 3.0 if sim.boss[i] else 1.0
 		buf[k] = sc; buf[k + 1] = 0.0; buf[k + 2] = 0.0; buf[k + 3] = p.x * TILE + 8.0
 		buf[k + 4] = 0.0; buf[k + 5] = sc; buf[k + 6] = 0.0; buf[k + 7] = p.y * TILE + 4.0 - (sc - 1.0) * 6.0
 		var tint := 1.25 if scared else 1.0
@@ -387,7 +389,7 @@ func _upload() -> void:
 			blue = 3.0
 		buf[k + 8] = tint; buf[k + 9] = green; buf[k + 10] = blue; buf[k + 11] = alpha
 		buf[k + 12] = float((frame + i) % 2 + 4) if scared else float((frame + i) % 4)
-		buf[k + 13] = float(sim.kind[i])
+		buf[k + 13] = float(PawnAtlasScript.OVERLORD_ROW if sim.boss[i] else sim.kind[i])
 		buf[k + 14] = 1.0 if sim.pos[i].x < a.x else 0.0
 		buf[k + 15] = 0.0
 		k += 16
@@ -604,6 +606,10 @@ func _draw_fx() -> void:
 		var p: Vector2 = Vector2(bl["p"]) * TILE + Vector2(8, 8)
 		var f := float(bl["t"]) / 0.6
 		var rr := float(bl.get("r", 1.6)) * TILE * (0.4 + f)
+		if bl.has("roar"):
+			for w: int in range(3):
+				_fx.draw_arc(p, rr * (1.0 - w * 0.15), 0.0, TAU, 64, Color(0.9, 0.2, 0.15, 0.7 * (1.0 - f)), 2.0)
+			continue
 		_fx.draw_circle(p, rr, Color(0.75, 0.7, 0.62, 0.45 * (1.0 - f)))
 		_fx.draw_arc(p, rr, 0.0, TAU, 32, Color(0.95, 0.9, 0.8, 0.8 * (1.0 - f)), 2.0)
 	for c: Vector2i in sim.structures:
@@ -615,7 +621,7 @@ func _draw_fx() -> void:
 	if sim.phase == "night":
 		for i: int in range(sim.n):
 			if sim.boss[i]:
-				var wp := sim.pos[i] * TILE + Vector2(8, -18)
+				var wp := sim.pos[i] * TILE + Vector2(8, -34)
 				_fx.draw_rect(Rect2(wp - Vector2(13, 1), Vector2(26, 5)), INK)
 				_fx.draw_rect(Rect2(wp - Vector2(12, 0), Vector2(24.0 * sim.hp[i] / Sim.WARLORD_HP, 3)), Color("#d9643a"))
 				_fx.draw_arc(sim.pos[i] * TILE + Vector2(8, 8), Sim.WARLORD_RALLY * TILE, 0.0, TAU, 64, Color(0.85, 0.2, 0.15, 0.35), 1.0)

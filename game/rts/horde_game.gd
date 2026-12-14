@@ -311,6 +311,13 @@ func _offer_tips() -> void:
 			c.offer("cache", func() -> Vector2: return to_screen.call(Vector2(at)))
 		if sim.crew > 0:
 			c.offer("crew", func() -> Rect2: return hud.tool_rect("crew"))
+		if sim.night == 1:
+			c.offer("daylight", func() -> Rect2: return hud.top_rect("hours"))
+		for site: Dictionary in sim.sites:
+			var at: Vector2i = site["cell"]
+			c.offer(site["kind"], func() -> Vector2: return to_screen.call(Vector2(at)))
+		if sim.crew > 0 and not sim.sites.is_empty() and c.seen("crew"):
+			c.offer("expedition", func() -> Rect2: return hud.tool_rect("crew"))
 		if sim.power_use() > sim.power_supply():
 			c.offer("power", func() -> Rect2: return hud.top_rect("power"))
 		if c.seen("build"):
@@ -390,9 +397,29 @@ func _drain_sim() -> void:
 		elif was == "night" and sim.phase == "day":
 			_sfx.play("dawn")
 			save_game(Profile.AUTO)
+			_show_event()
 		if sim.phase == "won" or sim.phase == "lost":
 			_end_of_run()
 		_refresh_ui()
+
+
+## This dawn's event, as a card with its choices.
+func _show_event() -> void:
+	if sim.event == "":
+		return
+	var ev: Dictionary = Sim.EVENTS[sim.event]
+	var buttons: Array = []
+	var opts: Array = ev["options"]
+	for k: int in range(opts.size()):
+		var kk := k
+		buttons.append([String(opts[k][0]), func() -> void:
+			if not sim.answer_event(kk):
+				_say("Not enough scrap.")
+				_show_event()
+				return
+			_drain_sim()
+			_refresh_ui()])
+	hud.show_overlay("[font_size=14][b]%s[/b][/font_size]\n\n%s" % [String(ev["title"]).to_upper(), ev["text"]], buttons, true)
 
 
 ## The run is over (or the ship has landed): record it and say how it went.
@@ -452,6 +479,7 @@ func load_game(file: String) -> bool:
 	hud.menu.visible = false
 	_say("Loaded: day %d%s." % [sim.night, ", endless" if sim.endless else ""])
 	_refresh_ui()
+	_show_event()
 	return true
 
 
@@ -714,6 +742,48 @@ func _draw_weather() -> void:
 					_wx.draw_circle(view.position + Vector2(x, y), r * (1.0 - ring * 0.22), Color(0.8, 0.83, 0.85, 0.05))
 
 
+## "cache", "wreck", "nest" or "" for what's at cell c.
+func _site_kind(c: Vector2i) -> String:
+	for cache: Dictionary in sim.caches:
+		if cache["cell"] == c:
+			return "cache"
+	for site: Dictionary in sim.sites:
+		if site["cell"] == c:
+			return site["kind"]
+	return ""
+
+
+## Wrecks (a crashed hull, smoking) and nests (a pulsing purple mound), with
+## the hours they take, and the name of any crew member heading there.
+func _draw_sites() -> void:
+	var font := ThemeDB.fallback_font
+	for site: Dictionary in sim.sites:
+		var p := Vector2(site["cell"]) * TILE + Vector2(8, 8)
+		if site["kind"] == "wreck":
+			var hull := PackedVector2Array([p + Vector2(-9, 3), p + Vector2(-4, -4), p + Vector2(7, -3), p + Vector2(10, 2), p + Vector2(3, 5)])
+			_fx.draw_colored_polygon(hull, INK)
+			_fx.draw_colored_polygon(PackedVector2Array([p + Vector2(-7, 2), p + Vector2(-3, -3), p + Vector2(6, -2), p + Vector2(8, 2), p + Vector2(3, 4)]), Color("#6a7078"))
+			_fx.draw_line(p + Vector2(-3, -3), p + Vector2(5, 3), Color("#3a3e44"), 1.0)
+			_fx.draw_rect(Rect2(p + Vector2(1, -2), Vector2(3, 2)), Color("#7ff6ff", 0.6 + 0.4 * sin(map.time * 4.0)))
+			var ph := fmod(map.time * 0.5, 1.0)
+			_fx.draw_circle(p + Vector2(4, -6 - ph * 10.0), 2.0 + ph * 3.0, Color(0.3, 0.3, 0.3, 0.5 * (1.0 - ph)))
+		else:
+			var pulse := 0.5 + 0.5 * sin(map.time * 3.0 + p.x)
+			_fx.draw_circle(p + Vector2(0, 2), 8.0, INK)
+			_fx.draw_circle(p + Vector2(0, 2), 7.0, Color("#4a2440"))
+			_fx.draw_circle(p + Vector2(-2, 0), 3.5, Color("#6a3060"))
+			for k: int in range(4):
+				var e := p + Vector2.from_angle(k * 1.7 + 0.4) * 4.0
+				_fx.draw_circle(e, 1.5, Color(0.85, 0.3, 0.7, 0.5 + 0.5 * pulse))
+		if sim.phase == "day":
+			_fx.draw_string_outline(font, p + Vector2(8, -6), "%dh" % int(Sim.SITE_HOURS[site["kind"]]), HORIZONTAL_ALIGNMENT_LEFT, -1, 8, 2, INK)
+			_fx.draw_string(font, p + Vector2(8, -6), "%dh" % int(Sim.SITE_HOURS[site["kind"]]), HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color("#ffe0a0"))
+	for e: Dictionary in sim.expeditions:
+		var p := Vector2(e["cell"]) * TILE + Vector2(8, 8)
+		_fx.draw_line(Vector2(sim.beacon) * TILE + Vector2(8, 8), p, Color(0.45, 0.65, 0.3, 0.35), 1.0)
+		_person(p + Vector2(-10, 0), {"suit": Color("#6b7a3a"), "hair": _hair(String(e["name"])), "rifle": false}, true, String(e["name"]))
+
+
 ## A person standing at p (their feet a little below): bobbing when busy or
 ## walking, with a name in small type over their head if given.
 func _person(p: Vector2, spec: Dictionary, busy: bool, name: String) -> void:
@@ -872,6 +942,7 @@ func _draw_fx() -> void:
 		_fx.draw_line(cp - Vector2(4, 0), cp + Vector2(4, 0), Color("#7a5a30"))
 		if sim.phase == "day":
 			_fx.draw_string(ThemeDB.fallback_font, cp + Vector2(7, -3), "%d" % int(cache["scrap"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("#ffe0a0"))
+	_draw_sites()
 	for c: Vector2i in sim.stranded:
 		var sp := Vector2(c) * TILE + Vector2(8, 8)
 		var wave := sin(map.time * 6.0) * 2.0
@@ -987,7 +1058,11 @@ func _draw_fx() -> void:
 						_fx.draw_string(ThemeDB.fallback_font, Vector2(_hover) * TILE + Vector2(16, -2), "rebuild bridge: %d" % Sim.BRIDGE_REBUILD_COST,
 							HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.WHITE)
 				"crew":
-					ok = sim.structures.has(_hover) and sim.structures[_hover]["kind"] in ["turret", "mg", "catapult"] and (sim.manned.has(_hover) or sim.manned.size() < sim.crew)
+					ok = (sim.structures.has(_hover) and sim.structures[_hover]["kind"] in ["turret", "mg", "catapult"] and (sim.manned.has(_hover) or sim.crew_free() > 0)) or (_site_kind(_hover) != "" and sim.crew_free() > 0)
+					var sk := _site_kind(_hover)
+					if sk != "" and sim.phase == "day":
+						_fx.draw_string(ThemeDB.fallback_font, Vector2(_hover) * TILE + Vector2(16, -2), "send crew: %d%% risk" % roundi(sim.expedition_risk(sk, _hover) * 100.0),
+							HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.WHITE)
 				_:
 					ok = sim.can_place(tool, _hover)
 			if tool == "repair" and sim.repair_cost(_hover) > 0:
@@ -1067,8 +1142,13 @@ func _apply_tool_inner(c: Vector2i) -> void:
 			else:
 				sim._repair(c)
 		"crew":
-			if not sim.toggle_crew(c) and sim.crew == 0:
+			if sim.crew == 0:
 				_say("No crew yet: rescue survivors (blue).")
+			elif sim.structures.has(c):
+				if not sim.toggle_crew(c):
+					_say("Everyone's busy.")
+			elif not sim.send_crew(c) and sim.crew_free() <= 0:
+				_say("Everyone's busy.")
 		_:
 			if sim.can_place(tool, c):
 				sim._place(tool, c)

@@ -22,6 +22,10 @@ const TIPS := {
 	"massing": ["Massing", "Warbands gather out of range, then charge together."],
 	"killzone": ["They learn", "They won't trickle into a kill zone: they mass and rush it, or go round."],
 	"overlord": ["The OVERLORD", "Its roar makes them charge. Kill it and they break."],
+	"daylight": ["Daylight", "Walking by day uses up daylight. Build all you like; when it's gone, start the night."],
+	"wreck": ["A wreck", "Salvage it (2 h on site) for a free upgrade."],
+	"nest": ["A nest", "Burn it (2 h on site): 15% fewer aliens tonight."],
+	"expedition": ["Send crew", "Crew tool (0) on a crate, wreck or nest sends someone there. They may not come back."],
 	"weather": ["Weather", "Tonight's weather changes range, speed and light. See the Tonight panel."],
 }
 

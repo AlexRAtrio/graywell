@@ -714,6 +714,62 @@ func _draw_weather() -> void:
 					_wx.draw_circle(view.position + Vector2(x, y), r * (1.0 - ring * 0.22), Color(0.8, 0.83, 0.85, 0.05))
 
 
+## A person standing at p (their feet a little below): bobbing when busy or
+## walking, with a name in small type over their head if given.
+func _person(p: Vector2, spec: Dictionary, busy: bool, name: String) -> void:
+	var tex := PeopleArt.texture(spec)
+	var bob := (1.0 if fmod(map.time * 6.0 + p.x * 0.1, 2.0) < 1.0 else 0.0) if busy else 0.0
+	_fx.draw_circle(p + Vector2(0, 7), 4.0, Color(0, 0, 0, 0.25))
+	_fx.draw_texture(tex, (p - Vector2(PeopleArt.W / 2.0, PeopleArt.H - 8.0) - Vector2(0, bob)).round())
+	if name != "" and camera.zoom.x >= 1.0:
+		var font := ThemeDB.fallback_font
+		var w := font.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, 6).x
+		var at := (p + Vector2(-w / 2.0, -11)).round()
+		_fx.draw_string_outline(font, at, name, HORIZONTAL_ALIGNMENT_LEFT, -1, 6, 2, INK)
+		_fx.draw_string(font, at, name, HORIZONTAL_ALIGNMENT_LEFT, -1, 6, Color("#e8f0d0"))
+
+
+## Each crew member keeps a hair colour of their own, from their name.
+func _hair(name: String) -> Color:
+	var hairs := [Color("#2c2018"), Color("#8a5a2a"), Color("#d8b860"), Color("#6a3020"), Color("#b0b0a8"), Color("#1c1c24")]
+	return hairs[absi(name.hash()) % hairs.size()]
+
+
+## What upgrades look like on the buildings: guns get longer barrels
+## (range) and ammo drums (rate), walls steel bands then spikes, catapults
+## a reinforced arm.
+func _draw_upgrade_look(kind: String, c: Vector2i, gp: Vector2) -> void:
+	var up: Dictionary = sim.upgrades
+	match kind:
+		"turret", "mg":
+			for k: int in range(int(up["rate"])):
+				var d := gp + Vector2(-7 + k * 3, 4)
+				_fx.draw_rect(Rect2(d, Vector2(3, 3)), INK)
+				_fx.draw_rect(Rect2(d + Vector2(0.5, 0.5), Vector2(2, 2)), Color("#c8a040"))
+			if int(up["range"]) > 0:
+				var s := sim.turret_at(c)
+				var aim: float = s.get("aim", -PI / 2.0)
+				var tip := gp + Vector2.from_angle(aim) * (9.0 + 2.5 * int(up["range"]))
+				_fx.draw_line(gp + Vector2.from_angle(aim) * 8.0, tip, INK, 2.0)
+				if int(up["range"]) >= 2:
+					_fx.draw_circle(tip, 1.2, Color("#ffe27a"))
+		"wall":
+			var lvl := int(up["walls"])
+			if lvl >= 1:
+				var top := gp + Vector2(-8, -3)
+				_fx.draw_line(top, top + Vector2(16, 0), Color("#6a7078"), 1.0)
+				_fx.draw_line(top + Vector2(0, 5), top + Vector2(16, 5), Color("#6a7078"), 1.0)
+				for x: int in [2, 8, 14]:
+					_fx.draw_rect(Rect2(top + Vector2(x, -0.5), Vector2(1, 1)), Color("#c0c8d0"))
+			if lvl >= 2:
+				for x: int in [1, 5, 9, 13]:
+					var b := gp + Vector2(-8 + x, -6)
+					_fx.draw_colored_polygon(PackedVector2Array([b, b + Vector2(2, 0), b + Vector2(1, -3)]), Color("#9aa2aa"))
+		"catapult":
+			for k: int in range(int(up["catapult"])):
+				_fx.draw_rect(Rect2(gp + Vector2(-6 + k * 4, 5), Vector2(3, 2)), Color("#8f969e"))
+
+
 func _building(k: int, c: Vector2i) -> void:
 	_fx.draw_texture_rect_region(_buildings, Rect2(Vector2(c) * TILE + Vector2(-2, -4), Vector2(20, 20)), BuildingAtlas.region(k))
 
@@ -786,8 +842,10 @@ func _draw_fx() -> void:
 		if Sim.POWER_USE.has(kind) and not sim.is_powered(c):
 			_fx.draw_string(ThemeDB.fallback_font, gp + Vector2(-3, -9), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#ff5a3a"))
 		if sim.manned.has(c):
-			_fx.draw_circle(gp + Vector2(6, 6), 3.0, INK)
-			_fx.draw_circle(gp + Vector2(6, 6), 2.0, Color("#5aa0e0"))
+			# The gunner, at their post beside it, with their name.
+			var busy := sim.phase == "night"
+			_person(gp + Vector2(9, 3), {"suit": Color("#6b7a3a"), "hair": _hair(String(sim.manned[c])), "rifle": false}, busy, String(sim.manned[c]))
+		_draw_upgrade_look(kind, c, gp)
 	_draw_inspector()
 	# The defence the swarm remembers and is coming for: a red reticle.
 	if sim.structures.has(sim.marked):
@@ -818,11 +876,7 @@ func _draw_fx() -> void:
 		var sp := Vector2(c) * TILE + Vector2(8, 8)
 		var wave := sin(map.time * 6.0) * 2.0
 		_fx.draw_circle(sp, 9.0 + wave, Color(0.35, 0.65, 0.95, 0.25))
-		_fx.draw_circle(sp + Vector2(0, 2), 4.0, INK)
-		_fx.draw_circle(sp + Vector2(0, 2), 3.0, Color("#5aa0e0"))
-		_fx.draw_circle(sp - Vector2(0, 3), 2.5, INK)
-		_fx.draw_circle(sp - Vector2(0, 3), 1.8, Color("#e2b08a"))
-		_fx.draw_line(sp + Vector2(3, 0), sp + Vector2(5, -6 + wave), INK, 1.5)
+		_person(sp, {"suit": Color("#7a8a9a"), "hair": Color("#8a6a3a"), "wave": fmod(map.time, 0.6) < 0.3, "rifle": false}, false, "")
 	for c: Vector2i in sim.mines:
 		var p := Vector2(c) * TILE + Vector2(8, 8)
 		_fx.draw_circle(p, 3.0, INK)
@@ -882,12 +936,12 @@ func _draw_fx() -> void:
 	elif sim.keeper_hp < sim.keeper_max_hp():
 		_fx.draw_rect(Rect2(kp + Vector2(-8, -12), Vector2(16, 3)), INK)
 		_fx.draw_rect(Rect2(kp + Vector2(-7, -11), Vector2(14.0 * sim.keeper_hp / sim.keeper_max_hp(), 1)), Color("#5fd35f"))
-	_fx.draw_arc(kp + Vector2(0, 4), 7.0, 0.0, TAU, 24, Color("#3f74d8", 0.8), 1.0)
-	_fx.draw_circle(kp + Vector2(0, 6), 4.0, Color(0, 0, 0, 0.25))
-	_fx.draw_circle(kp + Vector2(0, 2), 4.6, INK)
-	_fx.draw_circle(kp + Vector2(0, 2), 3.6, Color("#3f74d8"))
-	_fx.draw_circle(kp - Vector2(0, 3), 3.9, INK)
-	_fx.draw_circle(kp - Vector2(0, 3), 2.9, Color("#e2b08a"))
+	_fx.draw_arc(kp + Vector2(0, 6), 7.0, 0.0, TAU, 24, Color("#3f74d8", 0.8), 1.0)
+	if kp.x > -500.0:
+		var up: Dictionary = sim.upgrades
+		var walking := not sim._keeper_path.is_empty()
+		_person(kp, {"suit": Color("#3f74d8"), "hair": Color("#2c2018"), "gun": up["k_gun"], "armour": up["k_armour"],
+			"speed": up["k_speed"], "morale": up["k_morale"]}, walking, "")
 	for f: Dictionary in sim._tracers:
 		_fx.draw_line(f["a"] * TILE + Vector2(8, 6), f["b"] * TILE + Vector2(8, 6), f["color"], 1.0)
 	if sim.phase == "day":
@@ -933,7 +987,7 @@ func _draw_fx() -> void:
 						_fx.draw_string(ThemeDB.fallback_font, Vector2(_hover) * TILE + Vector2(16, -2), "rebuild bridge: %d" % Sim.BRIDGE_REBUILD_COST,
 							HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.WHITE)
 				"crew":
-					ok = sim.structures.has(_hover) and sim.structures[_hover]["kind"] in ["turret", "mg"] and (sim.manned.has(_hover) or sim.manned.size() < sim.crew)
+					ok = sim.structures.has(_hover) and sim.structures[_hover]["kind"] in ["turret", "mg", "catapult"] and (sim.manned.has(_hover) or sim.manned.size() < sim.crew)
 				_:
 					ok = sim.can_place(tool, _hover)
 			if tool == "repair" and sim.repair_cost(_hover) > 0:

@@ -6,7 +6,7 @@ extends Node
 
 const RATE := 22050
 const POOL := 12
-const MIN_GAP := {"shot": 0.05, "mg": 0.06, "boom": 0.12, "crash": 0.2, "roar": 1.0, "horn": 2.0, "hit": 0.04}
+const MIN_GAP := {"shot": 0.05, "mg": 0.06, "boom": 0.12, "crash": 0.2, "roar": 1.0, "horn": 2.0, "hit": 0.04, "place": 0.04, "sell": 0.08, "click": 0.03, "dawn": 3.0}
 
 var _streams := {}
 var _players: Array[AudioStreamPlayer] = []
@@ -24,6 +24,10 @@ func _ready() -> void:
 	_streams["crash"] = _noise_burst(0.4, 500.0, 7.0, 0.8)
 	_streams["roar"] = _swarm_screech(1.1)
 	_streams["horn"] = _sweep(1.6, 220.0, 220.0, 0.5, false)
+	_streams["place"] = _tones([[110.0, 18.0, 0.8], [220.0, 30.0, 0.3]], 0.25, 0.35)
+	_streams["sell"] = _tones([[523.0, 9.0, 0.5], [1371.0, 12.0, 0.35], [2093.0, 16.0, 0.25]], 0.5, 0.0)
+	_streams["click"] = _tones([[1800.0, 90.0, 0.6]], 0.05, 0.0)
+	_streams["dawn"] = _arpeggio([69, 72, 76, 81], 0.18, 1.6)
 	for k: int in range(POOL):
 		var p := AudioStreamPlayer.new()
 		add_child(p)
@@ -124,6 +128,41 @@ func _swarm_screech(seconds: float) -> AudioStreamWAV:
 		peak = maxf(peak, absf(buf[i]))
 	for i: int in range(count):
 		data.encode_s16(i * 2, int(clampf(buf[i] / peak * 0.85, -1.0, 1.0) * 30000.0))
+	return _wav(data)
+
+
+## Decaying sines (frequency, decay per second, gain), plus an optional
+## puff of low noise at the start: thunks, clanks, ticks.
+func _tones(parts: Array, seconds: float, thump: float) -> AudioStreamWAV:
+	var count := int(seconds * RATE)
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	var lp := 0.0
+	for i: int in range(count):
+		var t := float(i) / RATE
+		var v := 0.0
+		for part: Array in parts:
+			v += sin(TAU * float(part[0]) * t) * exp(-t * float(part[1])) * float(part[2])
+		lp += 0.1 * (_rng.randf_range(-1.0, 1.0) - lp)
+		v += lp * thump * 3.0 * exp(-t * 25.0)
+		data.encode_s16(i * 2, int(clampf(v * 0.7, -1.0, 1.0) * 30000.0))
+	return _wav(data)
+
+
+## Bell notes one after another (MIDI numbers), each ringing out.
+func _arpeggio(notes: Array, gap: float, seconds: float) -> AudioStreamWAV:
+	var count := int(seconds * RATE)
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	for i: int in range(count):
+		var t := float(i) / RATE
+		var v := 0.0
+		for k: int in range(notes.size()):
+			var tt := t - k * gap
+			if tt >= 0.0:
+				var f := 440.0 * pow(2.0, (float(notes[k]) - 69.0) / 12.0)
+				v += (sin(TAU * f * tt) + 0.25 * sin(TAU * f * 2.0 * tt)) * exp(-tt * 2.5) * 0.3
+		data.encode_s16(i * 2, int(clampf(v, -1.0, 1.0) * 30000.0))
 	return _wav(data)
 
 

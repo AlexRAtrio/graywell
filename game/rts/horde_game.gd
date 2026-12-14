@@ -9,6 +9,7 @@ const ColonyMapScript := preload("res://game/rts/colony_map.gd")
 const PawnAtlasScript := preload("res://game/rts/pawn_atlas.gd")
 const DarknessScript := preload("res://game/rts/darkness.gd")
 const SfxScript := preload("res://game/rts/sfx.gd")
+const MusicScript := preload("res://game/rts/music.gd")
 const INK := Color("#1d1a17")
 const ZOOM_LEVELS: Array[float] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0]
 # Ragdolls: the killing shot throws the body back and up; it spins, bounces,
@@ -38,6 +39,9 @@ var _mm := MultiMesh.new()
 var _mmi := MultiMeshInstance2D.new()
 var _fx: Node2D
 var _wx: Node2D   # weather, drawn over the darkness
+var _buildings: ImageTexture = BuildingAtlas.build()
+var _music: Node
+var _music_t := 0.0
 var _dark: Node2D
 var _hud: Label
 var _msg: Label
@@ -80,6 +84,8 @@ func _ready() -> void:
 	camera.make_current()
 	_sfx = SfxScript.new()
 	add_child(_sfx)
+	_music = MusicScript.new()
+	add_child(_music)
 	_build_ui()
 	_new_game()
 	_show_overlay("[font_size=22][b]GRAYWELL[/b][/font_size]\n\nA rescue ship is coming for the last keeper of Relay Beacon 7.\nIts signal has woken something in the hills.\nHold the beacon for 8 nights against the swarm.\n\n[color=#ffd23a]Click to begin[/color]   (H: how to play)")
@@ -264,11 +270,35 @@ func _process(delta: float) -> void:
 	else:
 		camera.offset = Vector2.ZERO
 	_update_darkness(delta)
+	_update_music(delta)
 	_upload()
 	_upload_corpses()
 	_fx.queue_redraw()
 	_wx.queue_redraw()
 	_refresh_hud()
+
+
+## Tells the music how things stand: night or day, how close the swarm is to
+## the beacon (drums), how many are near the camera (chitter), the weather.
+func _update_music(delta: float) -> void:
+	_music.phase = sim.phase
+	_music.weather = sim.weather
+	_music_t -= delta
+	if _music_t > 0.0:
+		return
+	_music_t = 0.25
+	var near_beacon := 0
+	var near_cam := 0
+	var bp := Vector2(sim.beacon)
+	var cp := camera.position / TILE
+	for i: int in range(0, sim.n, 2):   # every other one is plenty
+		var p := sim.pos[i]
+		if p.distance_squared_to(bp) < 18.0 * 18.0:
+			near_beacon += 2
+		if p.distance_squared_to(cp) < 20.0 * 20.0:
+			near_cam += 2
+	_music.danger = clampf(near_beacon / 150.0, 0.0, 1.0)
+	_music.swarm = clampf(near_cam / 250.0, 0.0, 1.0)
 
 
 ## Takes what the sim produced this frame: bodies to ragdoll, lines to show,
@@ -295,8 +325,10 @@ func _drain_sim() -> void:
 	if sim.phase != _last_phase:
 		var was := _last_phase
 		_last_phase = sim.phase
-		if sim.phase == "night" or (was == "night" and sim.phase == "day"):
+		if sim.phase == "night":
 			_sfx.play("horn")
+		elif was == "night" and sim.phase == "day":
+			_sfx.play("dawn")
 		if sim.phase == "won" or sim.phase == "lost":
 			_show_overlay(("[font_size=20][b]THE SHIP HAS LANDED[/b][/font_size]\n\nYou held the beacon for all %d nights." % Sim.NIGHTS) if sim.phase == "won"
 				else ("[font_size=20][b]THE BEACON WENT DARK[/b][/font_size]\n\nThe horde broke through on night %d." % sim.night))
@@ -454,8 +486,13 @@ func _draw_weather() -> void:
 					_wx.draw_circle(view.position + Vector2(x, y), r * (1.0 - ring * 0.22), Color(0.8, 0.83, 0.85, 0.05))
 
 
+func _building(k: int, c: Vector2i) -> void:
+	_fx.draw_texture_rect_region(_buildings, Rect2(Vector2(c) * TILE + Vector2(-2, -4), Vector2(20, 20)), BuildingAtlas.region(k))
+
+
 func _draw_fx() -> void:
-	var bp := Vector2(map.beacon) * TILE + Vector2(8, 5)
+	_fx.draw_texture_rect_region(_buildings, Rect2(Vector2(map.beacon) * TILE + Vector2(-8, -16), Vector2(32, 32)), BuildingAtlas.region(BuildingAtlas.BEACON))
+	var bp := Vector2(map.beacon) * TILE + Vector2(8, -12)
 	var blink := 0.5 + 0.5 * sin(map.time * 3.0)
 	_fx.draw_circle(bp, 3.0, Color("#ffd23a", 0.6 + 0.4 * blink))
 	_fx.draw_circle(bp, 14.0, Color("#ffd23a", 0.10 * blink))
@@ -480,23 +517,23 @@ func _draw_fx() -> void:
 			_fx.draw_arc(p, float(s["range"]) * TILE, 0.0, TAU, 64, Color(0.2, 0.25, 0.3, 0.25), 1.0)
 		var aim: float = s.get("aim", -PI / 2.0)
 		if s.get("mg", false):
-			# Sandbagged nest with twin barrels.
-			_fx.draw_circle(p, 8.5, INK)
-			_fx.draw_circle(p, 7.0, Color("#a39672"))
-			_fx.draw_circle(p, 4.5, Color("#7d7259"))
+			# Concrete bunker with twin barrels poking out of the roof.
+			_building(BuildingAtlas.MG, s["cell"])
 			var side := Vector2.from_angle(aim + PI / 2.0) * 1.5
 			for o: Vector2 in [side, -side]:
 				var tip := p + o + Vector2.from_angle(aim) * 10.0
 				_fx.draw_line(p + o, tip, INK, 2.5)
+				_fx.draw_line(p + o, tip - Vector2.from_angle(aim), Color("#4a4e54"), 1.0)
+			_fx.draw_circle(p, 3.5, INK)
+			_fx.draw_circle(p, 2.5, Color("#5b6067"))
 		else:
-			_fx.draw_rect(Rect2(p - Vector2(8, 8), Vector2(16, 16)), INK)
-			_fx.draw_rect(Rect2(p - Vector2(6, 6), Vector2(12, 12)), Color("#7b8087"))
-			_fx.draw_rect(Rect2(p - Vector2(6, 6), Vector2(12, 2)), Color("#959aa1"))
+			_building(BuildingAtlas.GUN, s["cell"])
 			var tip := p + Vector2.from_angle(aim) * 9.0
 			_fx.draw_line(p, tip, INK, 4.0)
 			_fx.draw_line(p, tip - Vector2.from_angle(aim), Color("#4a4e54"), 2.0)
-		_fx.draw_circle(p, 4.5, INK)
-		_fx.draw_circle(p, 3.5, Color("#5b6067"))
+			_fx.draw_circle(p, 4.0, INK)
+			_fx.draw_circle(p, 3.0, Color("#5b6067"))
+			_fx.draw_circle(p + Vector2(-1, -1), 1.0, Color("#8f969e"))
 	for c: Vector2i in sim.lights:
 		var p := Vector2(c) * TILE + Vector2(8, 8)
 		var lr := sim.light_radius() * TILE
@@ -506,19 +543,18 @@ func _draw_fx() -> void:
 			_fx.draw_circle(p, lr * 0.6, Color(1.0, 0.92, 0.6, 0.08 * flick))
 		else:
 			_fx.draw_arc(p, lr, 0.0, TAU, 48, Color(0.6, 0.5, 0.1, 0.3), 1.0)
-		_fx.draw_rect(Rect2(p - Vector2(6, 6), Vector2(12, 12)), INK)
-		_fx.draw_rect(Rect2(p - Vector2(4, 4), Vector2(8, 8)), Color("#6c7177"))
-		_fx.draw_circle(p, 3.5, INK)
-		_fx.draw_circle(p, 2.5, Color("#ffe9a0") if sim.is_powered(c) else Color("#3a3a3a"))
+		_building(BuildingAtlas.LIGHT, c)
+		if not (sim.phase == "night" and sim.is_powered(c)):
+			_fx.draw_rect(Rect2(p + Vector2(-4, -11), Vector2(9, 3)), Color("#4a4a44"))   # lamp off
 	# Generators, unpowered marks, gunners.
 	for c: Vector2i in sim.structures:
 		var kind: String = sim.structures[c]["kind"]
 		var gp := Vector2(c) * TILE + Vector2(8, 8)
 		if kind == "generator":
-			_fx.draw_rect(Rect2(gp - Vector2(8, 7), Vector2(16, 14)), INK)
-			_fx.draw_rect(Rect2(gp - Vector2(6, 5), Vector2(12, 10)), Color("#6f7a52"))
-			var on := 0.5 + 0.5 * sin(map.time * 8.0 + c.y)
-			_fx.draw_colored_polygon(PackedVector2Array([gp + Vector2(1, -4), gp + Vector2(-3, 1), gp + Vector2(0, 1), gp + Vector2(-1, 4), gp + Vector2(3, -1), gp + Vector2(0, -1)]), Color(1.0, 0.85, 0.2, 0.6 + 0.4 * on))
+			_building(BuildingAtlas.GENERATOR, c)
+			# A puff of exhaust now and then.
+			var ph := fmod(map.time * 0.7 + c.x * 0.37, 1.0)
+			_fx.draw_circle(gp + Vector2(5, -13 - ph * 8.0), 1.5 + ph * 2.0, Color(0.4, 0.4, 0.4, 0.4 * (1.0 - ph)))
 		if Sim.POWER_USE.has(kind) and not sim.is_powered(c):
 			_fx.draw_string(ThemeDB.fallback_font, gp + Vector2(-3, -9), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#ff5a3a"))
 		if sim.manned.has(c):
@@ -569,10 +605,8 @@ func _draw_fx() -> void:
 		var p: Vector2 = cat["pos"] * TILE + Vector2(8, 8)
 		if sim.phase == "day":
 			_fx.draw_arc(p, float(Sim.BUILD["catapult"]["range"]) * TILE, 0.0, TAU, 96, Color(0.35, 0.2, 0.1, 0.25), 1.0)
-		# A wooden frame with a throwing arm that snaps forward when it fires.
-		_fx.draw_rect(Rect2(p - Vector2(8, 8), Vector2(16, 16)), INK)
-		_fx.draw_rect(Rect2(p - Vector2(6, 6), Vector2(12, 12)), Color("#8a5f35"))
-		_fx.draw_rect(Rect2(p - Vector2(6, 1), Vector2(12, 2)), Color("#6b4626"))
+		# A timber frame with a throwing arm that snaps forward when it fires.
+		_building(BuildingAtlas.CATAPULT, cat["cell"])
 		var aim: float = cat.get("aim", -PI / 2.0)
 		var arm_len := 4.0 + 7.0 * float(cat["arm"])
 		var arm_dir := Vector2.from_angle(aim + PI * (1.0 - float(cat["arm"])) * 0.6)
@@ -990,6 +1024,8 @@ func _say(text: String) -> void:
 
 
 func _set_tool(t: String) -> void:
+	if t != tool:
+		_sfx.play("click")
 	tool = t
 	_refresh_ui()
 
@@ -1007,6 +1043,15 @@ func _toggle_speed() -> void:
 # --- Input ---------------------------------------------------------------------------
 
 func _apply_tool(c: Vector2i) -> void:
+	var before := sim.scrap
+	_apply_tool_inner(c)
+	if sim.scrap < before:
+		_sfx.play("place")
+	elif sim.scrap > before:
+		_sfx.play("sell")
+
+
+func _apply_tool_inner(c: Vector2i) -> void:
 	match tool:
 		"sell":
 			if sim.bridge_at(c) >= 0:

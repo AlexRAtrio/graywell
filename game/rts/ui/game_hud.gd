@@ -12,6 +12,8 @@ const H := 360
 const TOP := 20
 const BOTTOM := 42
 const FEED_LINES := 4
+const TOOL_W := 45.0
+const FEED_W := 380.0
 const FEED_SECONDS := 9.0
 const LOG_MAX := 200
 
@@ -346,15 +348,16 @@ func _build_bottom(root: Control) -> void:
 func _tool_button(spec: Array, cost: int) -> Button:
 	var b := Button.new()
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(36, 34)
+	b.custom_minimum_size = Vector2(TOOL_W, 34)
 	b.tooltip_text = "%s [%s]%s\n%s" % [spec[3], spec[1], ("   %d scrap" % cost) if cost >= 0 else "", spec[4]]
 	var icon := _icon(spec[2])
-	icon.position = Vector2(12, 5)
+	icon.position = Vector2(floorf((TOOL_W - 11) / 2.0), 5)
 	icon.size = Vector2(11, 11)
 	b.add_child(icon)
-	var caption := _label(str(cost) if cost >= 0 else String(spec[3]).left(6), TEXT, 9)
-	caption.position = Vector2(0, 18)
-	caption.size = Vector2(36, 13)
+	var caption := _label(str(cost) if cost >= 0 else String(spec[3]), TEXT, 9 if cost >= 0 else 8)
+	caption.position = Vector2(0, 19)
+	caption.size = Vector2(TOOL_W, 13)
+	caption.clip_text = true
 	caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	if cost >= 0:
 		caption.add_theme_color_override("font_color", AMBER)
@@ -374,8 +377,8 @@ static func Sim() -> GDScript:
 
 func _build_feed(root: Control) -> void:
 	_feed = VBoxContainer.new()
-	_feed.position = Vector2(6, H - BOTTOM - 14 - FEED_LINES * 13)
-	_feed.size = Vector2(300, FEED_LINES * 13)
+	_feed.position = Vector2(6, H - BOTTOM - 16 - FEED_LINES * 26)
+	_feed.size = Vector2(FEED_W, FEED_LINES * 26)
 	_feed.alignment = BoxContainer.ALIGNMENT_END
 	_feed.add_theme_constant_override("separation", 1)
 	_feed.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -416,9 +419,8 @@ func say(text: String) -> void:
 	l.add_theme_color_override("font_shadow_color", EDGE_DARK)
 	l.add_theme_constant_override("shadow_offset_x", 1)
 	l.add_theme_constant_override("shadow_offset_y", 1)
-	l.autowrap_mode = TextServer.AUTOWRAP_OFF
-	l.clip_text = true
-	l.custom_minimum_size = Vector2(300, 0)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.custom_minimum_size = Vector2(FEED_W, 0)
 	_feed.add_child(l)
 	_feed_items.append([l, FEED_SECONDS])
 	while _feed_items.size() > FEED_LINES:
@@ -531,39 +533,130 @@ func _refresh_day() -> void:
 func _build_tip(root: Control) -> void:
 	_tip = PanelContainer.new()
 	_tip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_tip.add_theme_stylebox_override("panel", _box(BG_DEEP, EDGE, 3))
+	_tip.add_theme_stylebox_override("panel", _box(Color(BG_DEEP, 0.94), EDGE, 4))
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 1)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tip.add_child(box)
+	_tip_title = _label("", AMBER, 10)
+	box.add_child(_tip_title)
 	_tip_text = _label("", TEXT, 9)
-	_tip.add_child(_tip_text)
+	_tip_text.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_tip_text.custom_minimum_size = Vector2(150, 0)
+	box.add_child(_tip_text)
+	_mind = Control.new()
+	_mind.custom_minimum_size = Vector2(150, 58)
+	_mind.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_mind.draw.connect(_draw_mind)
+	box.add_child(_mind)
 	_tip.visible = false
 	root.add_child(_tip)
 
 
 const KIND_NAMES := {"wall": "Wall", "turret": "Gun pit", "mg": "MG bunker", "catapult": "Catapult",
-	"light": "Floodlight", "generator": "Generator"}
+	"light": "Floodlight", "generator": "Generator", "mine": "Mine"}
+const ALIEN_NAMES := ["Drone", "Crusher", "Spitter", "Overseer", "Bloater"]
+const ALIEN_BLURBS := [
+	"The mass of the swarm. Weak alone, scared easily.",
+	"Armoured; smashes through walls. Hard to frighten.",
+	"Spits acid at buildings from 5 tiles. Goes for generators.",
+	"Steadies every alien near it. Kill it first.",
+	"Swollen with acid; bursts against walls.",
+]
+const ACT_COLORS := [Color("#efe8d2"), Color("#8fd09a"), Color("#a6c4d4"), Color("#e0553a")]
+
+var _tip_title: Label
+var _mind: Control
+var _mind_i := -1
 
 
 func _refresh_tip() -> void:
 	var sim: HordeSim = game.sim
-	var c: Vector2i = game._hover
-	var mouse := get_viewport().get_mouse_position()
+	var mouse: Vector2 = game.mouse_screen()
+	var c: Vector2i = game._cell_under_mouse()
+	var title := ""
 	var text := ""
-	if sim.structures.has(c) and mouse.y > TOP and mouse.y < H - BOTTOM:
+	_mind_i = -1
+	var on_map := mouse.y > TOP and mouse.y < H - BOTTOM and not help.visible and not overlay.visible
+	var i: int = game.alien_under_mouse() if on_map else -1
+	if i >= 0:
+		_mind_i = i
+		var k: int = sim.kind[i]
+		title = "OVERLORD" if sim.boss[i] != 0 else ALIEN_NAMES[k]
+		var tags: Array[String] = []
+		if sim.scout[i] != 0:
+			tags.append("scout")
+		if sim.fleeing[i]:
+			tags.append("fleeing")
+		if sim.fury[i] > 0.0:
+			tags.append("furious")
+		if tags.size() > 0:
+			title += "  (" + ", ".join(tags) + ")"
+		text = "Health %d/%d\n%s" % [sim.hp[i], (HordeSim.WARLORD_HP if sim.boss[i] != 0 else HordeSim.TYPE_HP[k]), "Never panics; rallies the swarm. Kill it and they break." if sim.boss[i] != 0 else ALIEN_BLURBS[k]]
+	elif on_map and sim.structures.has(c):
 		var st: Dictionary = sim.structures[c]
 		var kind: String = st["kind"]
-		text = "%s   %d/%d" % [KIND_NAMES.get(kind, kind), ceili(float(st["hp"])), int(st["max_hp"])]
+		title = KIND_NAMES.get(kind, kind)
+		var lines: Array[String] = ["Health %d/%d" % [ceili(float(st["hp"])), int(st["max_hp"])]]
+		var gun: Dictionary = sim.turret_at(c)
+		if not gun.is_empty():
+			lines.append("Range %.1f   %.1f shots/s" % [float(gun["range"]), float(gun["rate"]) * (HordeSim.GUNNER_RATE if sim.manned.has(c) else 1.0)])
+			lines.append("Kills %d" % int(gun.get("kills", 0)))
+		elif kind == "catapult":
+			lines.append("Range %d-%d   boulder every %.1f s" % [int(HordeSim.BUILD["catapult"]["min_range"]), int(HordeSim.BUILD["catapult"]["range"]), 1.0 / sim.catapult_rate()])
+		elif kind == "light":
+			lines.append("Lights %.1f tiles; frightens aliens in it" % float(HordeSim.BUILD["light"]["radius"]))
+		elif kind == "generator":
+			lines.append("+%d power" % int(HordeSim.BUILD["generator"]["power"]))
 		if HordeSim.POWER_USE.has(kind):
-			text += "\n" + ("powered" if sim.is_powered(c) else "NO POWER: build a generator")
+			lines.append("Powered" if sim.is_powered(c) else "NO POWER: build a generator")
 		if sim.manned.has(c):
-			text += "\nmanned: fires faster"
+			lines.append("Manned by crew")
 		if c == sim.marked:
-			text += "\nThe swarm remembers this one"
-	elif sim.bridge_at(c) >= 0:
-		text = "Bridge (blown)" if sim.bridge_is_blown(sim.bridge_at(c)) else "Bridge: B to blow it (20)"
-	_tip.visible = text != ""
+			lines.append("The swarm remembers this one")
+		text = "\n".join(lines)
+	elif on_map and sim.bridge_at(c) >= 0:
+		title = "Bridge"
+		text = "Blown. Repair tool by day to rebuild (60)." if sim.bridge_is_blown(sim.bridge_at(c)) else "B to blow it (20). Whatever is on it drowns."
+	_tip.visible = title != ""
+	_mind.visible = _mind_i >= 0 and sim.phase == "night"
 	if _tip.visible:
+		_tip_title.text = title
 		_tip_text.text = text
+		_mind.queue_redraw()
 		_tip.reset_size()
-		_tip.position = (mouse + Vector2(12, 10)).clamp(Vector2.ZERO, Vector2(W, H) - _tip.size)
+		var at := mouse + Vector2(14, 12)
+		if at.x + _tip.size.x > W:
+			at.x = mouse.x - 14 - _tip.size.x
+		_tip.position = at.clamp(Vector2(0, TOP), Vector2(W, H - BOTTOM) - _tip.size).round()
+
+
+## The alien's mind: its stance against its comfort zone, and the four moves
+## it weighed, the chosen one marked.
+func _draw_mind() -> void:
+	var sim: HordeSim = game.sim
+	var i := _mind_i
+	if i < 0 or i >= sim.n:
+		return
+	var w := _mind.size.x
+	var tgt := sim.comfort_target(i)
+	_mind.draw_string(_font, Vector2(0, 9), "Nerve", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, DIM)
+	var bx := 32.0
+	var bw := w - bx
+	_mind.draw_rect(Rect2(bx, 3, bw, 6), Color("#2a2622"))
+	var lo := clampf(tgt - HordeSim.STANCE_BAND, 0.0, 1.0)
+	var hi := clampf(tgt + HordeSim.STANCE_BAND, 0.0, 1.0)
+	_mind.draw_rect(Rect2(bx + lo * bw, 3, (hi - lo) * bw, 6), Color(0.35, 0.7, 0.4, 0.7))
+	_mind.draw_rect(Rect2(bx + sim.courage[i] * bw - 1, 1, 2, 10), AMBER)
+	var y := 22.0
+	for opt: Dictionary in sim.evaluate(i):
+		var a: int = opt["act"]
+		var chosen: bool = a == sim.act[i] and not sim.fleeing[i]
+		var col: Color = AMBER if chosen else (ACT_COLORS[a] if opt["in_band"] else Color("#5e574d"))
+		_mind.draw_string(_font, Vector2(0, y), ("> " if chosen else "  ") + String(HordeSim.ACT_NAMES[a]), HORIZONTAL_ALIGNMENT_LEFT, -1, 9, col)
+		if not opt["in_band"]:
+			_mind.draw_string(_font, Vector2(92, y), "too risky" if float(opt["stance"]) < tgt else "too safe", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color("#5e574d"))
+		y += 11.0
 
 
 # --- Help, title and end cards ---------------------------------------------

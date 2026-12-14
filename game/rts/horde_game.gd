@@ -398,9 +398,30 @@ func _upload() -> void:
 ## comfort band, the four actions it weighs, what each would leave its stance
 ## at, how useful each is, and which it took.
 func _draw_inspector() -> void:
+	var i := alien_under_mouse()
+	if i >= 0:
+		var r := 7.0 * (2.0 if sim.boss[i] != 0 else 1.0)
+		_fx.draw_arc(sim.pos[i] * TILE + Vector2(8, 8), r, 0.0, TAU, 20, Color(1, 1, 1, 0.8), 1.0)
+
+
+## Where the mouse points in the world; tests can set `probe` (screen
+## position) instead, since a headless run has no mouse.
+var probe := Vector2.INF
+
+
+func mouse_screen() -> Vector2:
+	return probe if probe.is_finite() else get_viewport().get_mouse_position()
+
+
+func mouse_world() -> Vector2:
+	return get_canvas_transform().affine_inverse() * mouse_screen()
+
+
+## The alien nearest the mouse, within a tile and a half, or -1.
+func alien_under_mouse() -> int:
 	if sim.phase != "night" or sim.n == 0:
-		return
-	var m := get_global_mouse_position() / TILE - Vector2(0.5, 0.25)
+		return -1
+	var m := mouse_world() / TILE - Vector2(0.5, 0.25)
 	var best := -1
 	var best_d := 1.5 * 1.5
 	for i: int in range(sim.n):
@@ -408,38 +429,7 @@ func _draw_inspector() -> void:
 		if dd < best_d:
 			best_d = dd
 			best = i
-	if best < 0:
-		return
-	var at := sim.pos[best] * TILE + Vector2(8, 8)
-	_fx.draw_arc(at, 7.0, 0.0, TAU, 20, Color(1, 1, 1, 0.8), 1.0)
-	var z := camera.zoom.x
-	var o := at + Vector2(10, -10)
-	_fx.draw_set_transform(o, 0.0, Vector2.ONE / z * 2.0)
-	var font := ThemeDB.fallback_font
-	var w := 150.0
-	_fx.draw_rect(Rect2(0, 0, w, 86), Color(0.05, 0.06, 0.08, 0.85))
-	var kind_name: String = Sim.TYPE_NAMES[sim.kind[best]].trim_suffix("s")
-	var state := "fleeing" if sim.fleeing[best] else ("furious" if sim.fury[best] > 0.0 else ("scout" if sim.scout[best] != 0 else ""))
-	_fx.draw_string(font, Vector2(4, 10), "%s  %s" % [kind_name, state], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("#e8e8e8"))
-	# Stance bar with the comfort band.
-	var tgt := sim.comfort_target(best)
-	var bx := 4.0
-	var bw := w - 8.0
-	_fx.draw_rect(Rect2(bx, 14, bw, 6), Color(0.2, 0.2, 0.22))
-	var lo := clampf(tgt - Sim.STANCE_BAND, 0.0, 1.0)
-	var hi := clampf(tgt + Sim.STANCE_BAND, 0.0, 1.0)
-	_fx.draw_rect(Rect2(bx + lo * bw, 14, (hi - lo) * bw, 6), Color(0.3, 0.7, 0.4, 0.6))
-	_fx.draw_rect(Rect2(bx + sim.courage[best] * bw - 1, 12, 2, 10), Color("#ffd23a"))
-	_fx.draw_string(font, Vector2(4, 31), "stance %.2f   comfort %.2f" % [sim.courage[best], tgt], HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color("#b8b8b8"))
-	var y := 42.0
-	for opt: Dictionary in sim.evaluate(best):
-		var a: int = opt["act"]
-		var chosen: bool = a == sim.act[best] and not sim.fleeing[best]
-		var col := Color("#ffd23a") if chosen else (Color("#8fd09a") if opt["in_band"] else Color("#808080"))
-		var line := "%s %-13s -> %.2f  use %+.1f" % [">" if chosen else " ", Sim.ACT_NAMES[a], opt["stance"], opt["utility"]]
-		_fx.draw_string(font, Vector2(4, y), line, HORIZONTAL_ALIGNMENT_LEFT, -1, 8, col)
-		y += 11.0
-	_fx.draw_set_transform(Vector2.ZERO)
+	return best
 
 
 ## Rain streaks, snowflakes or fog banks over the part of the map in view.
@@ -789,7 +779,7 @@ func _line(a: Vector2i, b: Vector2i) -> Array[Vector2i]:
 
 
 func _cell_under_mouse() -> Vector2i:
-	return Vector2i((get_global_mouse_position() / TILE).floor())
+	return Vector2i((mouse_world() / TILE).floor())
 
 
 func _unhandled_input(event: InputEvent) -> void:

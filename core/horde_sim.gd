@@ -134,6 +134,25 @@ const SURVIVORS_PER_DAY := 1
 # Crew who aren't manning a gun repair at night: REPAIR_RATE HP/s each, to the
 # most damaged building.
 const GUNNER_RATE := 1.6
+# --- Weather (R7): each night has one, shown in the day preview ------------------
+# range: guns, catapults and the keeper; light: floodlight and flare radius;
+# speed: aliens; keeper: the keeper's walk; guess: how far off the swarm's
+# guess of where a gun is (fog hides muzzle flashes); sight: scouts.
+const WEATHER := {
+	"clear": {"range": 1.0, "light": 1.0, "speed": 1.0, "keeper": 1.0, "guess": 1.0, "sight": 1.0,
+		"text": "Clear night."},
+	"fog": {"range": 0.65, "light": 0.7, "speed": 1.0, "keeper": 1.0, "guess": 2.5, "sight": 0.5,
+		"text": "Fog: your guns reach a third less and lights are dimmer, but the swarm sees little and guesses badly."},
+	"rain": {"range": 0.9, "light": 0.7, "speed": 0.85, "keeper": 0.9, "guess": 1.0, "sight": 0.8,
+		"text": "Rain: the swarm is slowed, lights are dimmer."},
+	"snow": {"range": 1.0, "light": 0.9, "speed": 0.85, "keeper": 0.75, "guess": 1.0, "sight": 1.0,
+		"text": "Snow: everyone is slowed and the river freezes over, so the swarm can cross anywhere."},
+}
+const WEATHER_ODDS := {"clear": 0.4, "fog": 0.2, "rain": 0.2, "snow": 0.2}
+# Bridges: blow one (any time, Sell tool) to close a route; rebuild by day
+# (Repair tool). Aliens on it when it goes fall in the river.
+const BRIDGE_BLOW_COST := 20
+const BRIDGE_REBUILD_COST := 60
 # --- Stance: the comfort band from v1, for a crowd -----------------------------
 # Courage is each alien's stance (0 terrified .. 1 far too comfortable). Each
 # has its own comfort target T (careful aliens want more comfort) and a band
@@ -336,18 +355,32 @@ var _pv_t := 0.0
 var bands: Array[Dictionary] = []
 var _shift_t := 0.0
 var _generators: Array[Vector2i] = []
+var _wx_speed := 1.0
 ## The defence the swarm remembers best from earlier nights: spitters go for
 ## it first, and the preview names it. (-1, -1): none.
 var marked := Vector2i(-1, -1)
+## Tonight's (or, by day, the coming night's) weather: a key of WEATHER.
+var weather := "clear"
+## River cells (impassable unless frozen) and the bridges over it: each an
+## array of cells. Blown bridge cells: cell -> true.
+var water: Array[Vector2i] = []
+var bridges: Array = []
+var blown := {}
+var frozen := false
 ## Set when a structure is built or removed: the map needs a redraw.
 var structures_changed := false
 
 
 ## A fresh game on a generated map. `p_grid` is shared with the map node:
 ## building writes walls into it.
-func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int) -> void:
+func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int, p_water: Array[Vector2i] = [], p_bridges: Array[Vector2i] = []) -> void:
 	grid = p_grid
 	beacon = p_beacon
+	water = p_water.duplicate()
+	bridges = _group_cells(p_bridges)
+	blown.clear()
+	frozen = false
+	weather = "clear"
 	_rng.seed = seed
 	structures = {}
 	turrets.clear()
@@ -523,9 +556,17 @@ func _wall_hp() -> float:
 	return float(BUILD["wall"]["hp"]) * (1.0 + 0.5 * upgrades["walls"])
 
 
+func wx(key: String) -> float:
+	return float(WEATHER[weather][key])
+
+
+func light_radius() -> float:
+	return float(BUILD["light"]["radius"]) * (wx("light") if phase == "night" else 1.0)
+
+
 func _apply_gun_upgrades(st: Dictionary) -> void:
 	var spec: Dictionary = BUILD["mg" if st.get("mg", false) else "turret"]
-	st["range"] = float(spec["range"]) + upgrades["range"]
+	st["range"] = (float(spec["range"]) + upgrades["range"]) * (wx("range") if phase == "night" else 1.0)
 	st["rate"] = float(spec["rate"]) * (1.0 + 0.25 * upgrades["rate"])
 
 
@@ -533,6 +574,7 @@ func _apply_gun_upgrades(st: Dictionary) -> void:
 ## counter the defences the horde knows about, more so the more of last
 ## night's horde got back to tell it.
 func plan_wave() -> void:
+	_pick_weather()
 	wave_weights.clear()
 	for w: float in TYPE_WEIGHT:
 		wave_weights.append(w)
@@ -834,6 +876,7 @@ func _start_night() -> void:
 	if phase != "day":
 		return
 	phase = "night"
+	_begin_weather()
 	_last_stand = false
 	_last_spawn = 0.0
 	_warlord_sent = false
@@ -852,6 +895,7 @@ func _start_night() -> void:
 
 
 func _end_night() -> void:
+	_end_weather()
 	if keeper_down > 0.0:
 		keeper["pos"] = Vector2(beacon + Vector2i(0, 1))
 	keeper_down = 0.0
@@ -1091,7 +1135,7 @@ func _step(from: int, to: int, dt: float) -> void:
 		if scout[i] != 0 or boss[i] != 0:
 			a = Act.PUSH   # scouts and the overlord keep to their errand
 		var dir: Vector2 = flows[_act_field(t, a) if scout[i] == 0 else _field_of(t, caution[i])][cx + cy * w]
-		var speed := SPEED * pace[i] * (FURY_SPEED if fury[i] > 0.0 else float(ACT_SPEED[a]))
+		var speed := SPEED * _wx_speed * pace[i] * (FURY_SPEED if fury[i] > 0.0 else float(ACT_SPEED[a]))
 		if a == Act.HOLD:
 			dir = _hold_dir(Vector2i(cx, cy), dir)
 		if fleeing[i]:
@@ -1243,7 +1287,7 @@ func _refresh_pv() -> void:
 	for ix: int in range(cells):
 		var d := minf(planner.danger[ix] + planner.known[ix], POS_DANGER_CAP)
 		_pv[ix] = d * POS_DANGER + (POS_QUIET if d < 0.5 else 0.0)
-	var r: float = BUILD["light"]["radius"]
+	var r: float = light_radius()
 	var ri := ceili(r)
 	for c: Vector2i in lights:
 		if not is_powered(c):
@@ -1332,6 +1376,142 @@ func decide(i: int) -> int:
 	return best
 
 
+# --- Weather and bridges -----------------------------------------------------
+
+func _pick_weather() -> void:
+	weather = "clear"
+	if night < 2:
+		return
+	var r := _rng.randf()
+	for k: String in WEATHER_ODDS:
+		r -= float(WEATHER_ODDS[k])
+		if r <= 0.0:
+			weather = k
+			return
+
+
+func weather_text() -> String:
+	return String(WEATHER[weather]["text"])
+
+
+func _begin_weather() -> void:
+	_wx_speed = wx("speed")
+	for st: Dictionary in turrets:
+		_apply_gun_upgrades(st)
+	keeper["range"] = 8.0 * wx("range")
+	if weather == "snow" and not water.is_empty():
+		_set_frozen(true)
+	_refresh_pv()
+
+
+func _end_weather() -> void:
+	_set_frozen(false)
+	phase = "dawn"   # so the guns get their clear-weather range back
+	for st: Dictionary in turrets:
+		_apply_gun_upgrades(st)
+	keeper["range"] = 8.0
+	_wx_speed = 1.0
+
+
+## Snow freezes the river: every river cell, blown bridges too, is walkable
+## until dawn.
+func _set_frozen(on: bool) -> void:
+	if frozen == on:
+		return
+	frozen = on
+	for c: Vector2i in water:
+		grid.set_terrain(c, TileGrid.Terrain.OPEN if on else TileGrid.Terrain.ROCK)
+	for c: Vector2i in blown:
+		grid.set_terrain(c, TileGrid.Terrain.OPEN if on else TileGrid.Terrain.ROCK)
+	_terrain_changed()
+	if on:
+		messages.append("The river has frozen over: the swarm can cross anywhere tonight.")
+
+
+func _terrain_changed() -> void:
+	if planner != null:
+		planner.rebuild_static()
+		dist = planner.dist
+		flee_field = planner.flee
+		_edge_cells = planner.edge_cells
+	_build_flow()
+	structures_changed = true
+
+
+## Splits cells into connected groups (4-neighbours): one per bridge.
+func _group_cells(cells: Array[Vector2i]) -> Array:
+	var left := {}
+	for c: Vector2i in cells:
+		left[c] = true
+	var out: Array = []
+	while not left.is_empty():
+		var start: Vector2i = left.keys()[0]
+		var group_cells: Array[Vector2i] = []
+		var todo: Array[Vector2i] = [start]
+		left.erase(start)
+		while not todo.is_empty():
+			var c: Vector2i = todo.pop_back()
+			group_cells.append(c)
+			for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				if left.has(c + d):
+					left.erase(c + d)
+					todo.append(c + d)
+		out.append(group_cells)
+	return out
+
+
+## The bridge a cell belongs to, or -1.
+func bridge_at(c: Vector2i) -> int:
+	for k: int in range(bridges.size()):
+		if c in bridges[k]:
+			return k
+	return -1
+
+
+func bridge_is_blown(k: int) -> bool:
+	return k >= 0 and blown.has(bridges[k][0])
+
+
+## Blows a bridge (any time). Aliens on it drop into the river.
+func blow_bridge(c: Vector2i) -> bool:
+	var k := bridge_at(c)
+	if k < 0 or bridge_is_blown(k) or scrap < BRIDGE_BLOW_COST or phase not in ["day", "night"]:
+		return false
+	scrap -= BRIDGE_BLOW_COST
+	var cells: Array = bridges[k]
+	for bc: Vector2i in cells:
+		blown[bc] = true
+		if not frozen:
+			grid.set_terrain(bc, TileGrid.Terrain.ROCK)
+	var i := 0
+	var fell := 0
+	while i < n:
+		if Vector2i(pos[i].round()) in cells and not frozen:
+			_corpse(pos[i], Vector2.ZERO, kind[i], 0.2)
+			kills += 1
+			fell += 1
+			_remove_raider(i)
+		else:
+			i += 1
+	events.append(["boom", Vector2(cells[cells.size() / 2])])
+	_terrain_changed()
+	messages.append("Bridge blown!" + (" %d aliens went into the river." % fell if fell > 0 else ""))
+	return true
+
+
+func rebuild_bridge(c: Vector2i) -> bool:
+	var k := bridge_at(c)
+	if k < 0 or not bridge_is_blown(k) or scrap < BRIDGE_REBUILD_COST or phase != "day":
+		return false
+	scrap -= BRIDGE_REBUILD_COST
+	for bc: Vector2i in bridges[k]:
+		blown.erase(bc)
+		grid.set_terrain(bc, TileGrid.Terrain.OPEN)
+	_terrain_changed()
+	messages.append("Bridge rebuilt.")
+	return true
+
+
 ## The last few of a night stop wavering and throw themselves at you, so a
 ## night doesn't end with a handful dithering in the dark.
 func _check_last_stand() -> void:
@@ -1386,7 +1566,8 @@ func _shoot(s: Dictionary, delta: float, color: Color) -> void:
 	var push_dir := (pos[i] - Vector2(s["pos"])).normalized()
 	if hp[i] == 0:
 		# The others work out roughly where that came from and how far it reaches.
-		var guess := Vector2(s["pos"]) + Vector2(_rng.randf_range(-THREAT_GUESS, THREAT_GUESS), _rng.randf_range(-THREAT_GUESS, THREAT_GUESS))
+		var g := THREAT_GUESS * wx("guess")
+		var guess := Vector2(s["pos"]) + Vector2(_rng.randf_range(-g, g), _rng.randf_range(-g, g))
 		planner.add_threat_area(guess, r * 0.8, THREAT_PER_KILL)
 		_kill(i, push_dir)
 	else:
@@ -1427,7 +1608,7 @@ func _update_lights(delta: float) -> void:
 		return
 	_light_t -= 0.5
 	var spec: Dictionary = BUILD["light"]
-	var r: float = spec["radius"]
+	var r: float = light_radius()
 	var steps := ceili(r / BUCKET)
 	for c: Vector2i in lights:
 		if not is_powered(c):
@@ -1455,7 +1636,7 @@ func _update_catapults(delta: float) -> void:
 		for _k: int in range(60):
 			var i := _rng.randi() % n
 			var dd := pos[i].distance_to(cp)
-			if fleeing[i] or dd > float(spec["range"]) or dd < float(spec["min_range"]):
+			if fleeing[i] or dd > float(spec["range"]) * wx("range") or dd < float(spec["min_range"]):
 				continue
 			if dens[bucket_of[i]] > best_d:
 				best_d = dens[bucket_of[i]]
@@ -1577,7 +1758,7 @@ func _place_stages() -> void:
 	for st: Dictionary in catapults:
 		reach.append([Vector2(st["pos"]), 6.0 + STAGE_MARGIN])
 	for c: Vector2i in lights:
-		reach.append([Vector2(c), float(BUILD["light"]["radius"]) + STAGE_MARGIN])
+		reach.append([Vector2(c), light_radius() + STAGE_MARGIN])
 	for k: int in range(bands.size()):
 		var cell := spawn_points[k]
 		var stage := -1
@@ -1630,7 +1811,10 @@ func _update_bands(delta: float) -> void:
 			if rate < best_rate:
 				best_rate = rate
 				best = k
-		if best >= 0 and float(bands[best]["weight"]) >= 1.3 and not bool(bands[best].get("told", false)):
+		var lost_total := 0
+		for bd: Dictionary in bands:
+			lost_total += int(bd["lost"])
+		if best >= 0 and lost_total >= 40 and float(bands[best]["weight"]) >= 1.3 and not bool(bands[best].get("told", false)):
 			bands[best]["told"] = true
 			messages.append("The swarm is shifting %s, where it's losing fewest." % _side(spawn_points[best]))
 
@@ -1676,14 +1860,14 @@ func _scout_look(p: Vector2) -> void:
 	for list: Array in [turrets, catapults]:
 		for st: Dictionary in list:
 			var sp: Vector2 = st["pos"]
-			if not _seen.has(st["cell"]) and p.distance_squared_to(sp) <= SCOUT_SIGHT * SCOUT_SIGHT:
+			if not _seen.has(st["cell"]) and p.distance_squared_to(sp) <= (SCOUT_SIGHT * wx("sight")) ** 2:
 				_seen[st["cell"]] = true
 				var reach: float = st.get("range", 6.0)
 				if list == catapults:
 					reach = 5.0
 				planner.add_threat_area(sp, reach * 0.9, THREAT_SEEN)
 	for c: Vector2i in lights:
-		if not _seen.has(c) and p.distance_squared_to(Vector2(c)) <= SCOUT_SIGHT * SCOUT_SIGHT:
+		if not _seen.has(c) and p.distance_squared_to(Vector2(c)) <= (SCOUT_SIGHT * wx("sight")) ** 2:
 			_seen[c] = true
 			planner.add_threat_area(Vector2(c), float(BUILD["light"]["radius"]), THREAT_SEEN * 0.5)
 
@@ -1838,7 +2022,7 @@ func _move_keeper(delta: float) -> void:
 		return
 	var target := Vector2(_keeper_path[0])
 	var p: Vector2 = keeper["pos"]
-	var step := 3.0 * delta
+	var step := 3.0 * delta * (wx("keeper") if phase == "night" else 1.0)
 	if p.distance_to(target) <= step:
 		keeper["pos"] = target
 		_keeper_path.pop_front()

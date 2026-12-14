@@ -18,7 +18,7 @@ const TIPS := {
 	"dark": ["Light helps aim", "Guns miss in the dark. In light, every shot hits."],
 	"power": ["No power", "Lights and MGs need power. Build a Generator (9)."],
 	"cache": ["Scavenge", "Right-click to walk the keeper over crates and survivors."],
-	"crew": ["Crew", "Use the Crew tool (0) on a gun: it fires faster."],
+	"crew": ["Crew", "Use the Crew tool (0) on a gun or catapult: it fires faster."],
 	"massing": ["Massing", "Warbands gather out of range, then charge together."],
 	"killzone": ["They learn", "They won't trickle into a kill zone: they mass and rush it, or go round."],
 	"overlord": ["The OVERLORD", "Its roar makes them charge. Kill it and they break."],

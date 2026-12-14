@@ -27,6 +27,9 @@ const WARLORD_DPS := 15.0
 const WAVE_SECONDS := 40.0     # how long a night's spawning lasts
 const SPAWN_POINTS: Array[int] = [2, 2, 3, 3, 3, 4, 4, 4]
 const CAPACITY := 10000
+const CREW_NAMES: Array[String] = ["Mara", "Oskar", "Ines", "Tomas", "Yuki", "Dario", "Leni", "Bram",
+	"Sofi", "Arno", "Kaya", "Emil", "Noor", "Pavel", "Rhea", "Jonas", "Ilse", "Teo", "Vera", "Milo",
+	"Ada", "Rafa", "Greta", "Sami"]
 # Endless mode, past night 8: each night brings ENDLESS_GROWTH more, and an
 # overlord comes every other night.
 const ENDLESS_GROWTH := 900
@@ -156,7 +159,7 @@ const GUNNER_RATE := 1.6
 const WEATHER := {
 	"clear": {"range": 1.0, "light": 1.0, "speed": 1.0, "keeper": 1.0, "guess": 1.0, "sight": 1.0,
 		"text": "Clear night."},
-	"fog": {"range": 0.65, "light": 0.7, "speed": 1.0, "keeper": 1.0, "guess": 2.5, "sight": 0.5,
+	"fog": {"range": 0.65, "light": 0.7, "speed": 1.0, "keeper": 1.0, "guess": 1.5, "sight": 0.5,
 		"text": "Fog: shorter range, dim lights. They see little."},
 	"rain": {"range": 0.9, "light": 0.7, "speed": 0.85, "keeper": 0.9, "guess": 1.0, "sight": 0.8,
 		"text": "Rain: they're slowed, lights dim."},
@@ -219,6 +222,8 @@ const CHEER := 0.25
 const LAST_STAND_AFTER := 40.0          # seconds after the last spawn
 const LAST_STAND_SHARE := 0.03          # ...when this share of the wave is left
 const LAST_STAND_MIN := 15
+const IMPATIENT := 150.0                 # seconds out before holding turns to charging
+const FOG_IMPATIENT := 0.5
 const LAST_STAND_LATEST := 100.0        # ...or this long after the last spawn, however many                     # stance for seeing a building fall or the keeper go down
 # The hive: coordinated behaviour per warband (one per spawn point).
 # Massing: a warband stops at a staging point just outside the reach of your
@@ -364,7 +369,8 @@ var _intel_share := 0.0
 var caches: Array[Dictionary] = []      # {cell, scrap}
 var stranded: Array[Vector2i] = []       # survivors waiting for rescue
 var crew := 0                            # rescued survivors
-var manned := {}                         # gun cell -> true
+var manned := {}                         # gun or catapult cell -> crew name
+var crew_names: Array[String] = []       # everyone rescued, on a gun or not
 var noise := 0                           # caches taken today
 var powered := {}                        # cell -> bool, for lights and MGs
 ## Lines for the player, oldest first. The game shows and clears them.
@@ -452,6 +458,7 @@ func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int, p_water: Array[Vecto
 	caches.clear()
 	stranded.clear()
 	crew = 0
+	crew_names.clear()
 	manned.clear()
 	noise = 0
 	_build_flow()
@@ -509,7 +516,7 @@ func save_state() -> Dictionary:
 		"version": 1, "night": night, "scrap": scrap, "beacon_hp": beacon_hp,
 		"kills": kills, "routs": routs, "endless": endless,
 		"upgrades": upgrades.duplicate(), "structures": sts,
-		"mines": mines.keys(), "manned": manned.keys(), "crew": crew,
+		"mines": mines.keys(), "manned": manned.duplicate(), "crew": crew, "crew_names": crew_names.duplicate(),
 		"caches": caches.duplicate(true), "stranded": stranded.duplicate(), "noise": noise,
 		"blown": blown.keys(), "keeper_pos": Vector2(keeper["pos"]),
 		"keeper_hp": keeper_hp, "weather": weather,
@@ -541,10 +548,12 @@ func load_state(d: Dictionary) -> void:
 	mines.clear()
 	for c: Vector2i in d["mines"]:
 		mines[c] = true
-	for c: Vector2i in d["manned"]:
-		if structures.has(c):
-			manned[c] = true
 	crew = int(d["crew"])
+	crew_names.assign(d.get("crew_names", []))
+	var saved_manned: Dictionary = d["manned"]
+	for c: Vector2i in saved_manned:
+		if structures.has(c):
+			manned[c] = String(saved_manned[c])
 	caches.assign(d["caches"])
 	stranded.assign(d["stranded"])
 	noise = int(d["noise"])
@@ -599,8 +608,10 @@ func _check_pickups() -> void:
 	for c: Vector2i in stranded.duplicate():
 		if kp.distance_to(Vector2(c)) < 1.5:
 			stranded.erase(c)
+			var name := _new_name()
+			crew_names.append(name)
 			crew += 1
-			messages.append("Survivor rescued (crew %d)." % crew)
+			messages.append("%s rescued (crew %d)." % [name, crew])
 
 
 func power_supply() -> int:
@@ -644,15 +655,36 @@ func is_powered(c: Vector2i) -> bool:
 
 ## Crew tool by day: man or unman a gun.
 func toggle_crew(c: Vector2i) -> bool:
-	if not structures.has(c) or not (structures[c]["kind"] in ["turret", "mg"]):
+	if not structures.has(c) or not (structures[c]["kind"] in ["turret", "mg", "catapult"]):
 		return false
 	if manned.has(c):
 		manned.erase(c)
 	elif manned.size() < crew:
-		manned[c] = true
+		manned[c] = _free_crew()
 	else:
 		return false
 	return true
+
+
+## A name not yet taken by anyone in the crew.
+func _new_name() -> String:
+	var free: Array[String] = []
+	for nm: String in CREW_NAMES:
+		if not nm in crew_names:
+			free.append(nm)
+	if free.is_empty():
+		return "Crew %d" % (crew_names.size() + 1)
+	return free[(crew_names.size() * 7 + beacon.x) % free.size()]   # not from _rng: keeps the night the same
+
+
+## The first of the crew not on a gun (names are made up for old saves).
+func _free_crew() -> String:
+	while crew_names.size() < crew:
+		crew_names.append(_new_name())
+	for nm: String in crew_names:
+		if not nm in manned.values():
+			return nm
+	return _new_name()
 
 
 ## Crew not manning a gun patch the most damaged building, a little at a time.
@@ -1003,6 +1035,7 @@ func _remove_structure(c: Vector2i) -> void:
 
 
 func _remove_structure_only(c: Vector2i) -> void:
+	var was: String = structures[c]["kind"] if structures.has(c) else ""
 	structures.erase(c)
 	grid.set_terrain(c, TileGrid.Terrain.OPEN)
 	for t: Dictionary in turrets.duplicate():
@@ -1013,9 +1046,11 @@ func _remove_structure_only(c: Vector2i) -> void:
 			catapults.erase(t)
 	lights.erase(c)
 	if manned.has(c):
+		var who: String = manned[c]
 		manned.erase(c)
+		crew_names.erase(who)
 		crew -= 1
-		messages.append("A gunner was killed (crew %d)." % crew)
+		messages.append("%s was killed at the %s (crew %d)." % [who, "catapult" if was == "catapult" else "gun", crew])
 	_recompute_power()
 	_repath_dirty = true
 	structures_changed = true
@@ -1654,6 +1689,15 @@ func _lookahead(i: int, a: int) -> Vector2i:
 ## v1's rule: the most useful action that keeps the stance in the band, or
 ## failing that the one that lands closest to it.
 func decide(i: int) -> int:
+	var a := _decide(i)
+	# Nobody waits in the dark all night: past its patience (shorter in fog,
+	# where it can't see what it fears) a holding alien stops waiting and edges in the careful way.
+	if a == Act.HOLD and boss[i] == 0 and scout[i] == 0 and _night_time - born[i] > IMPATIENT * (FOG_IMPATIENT if weather == "fog" else 1.0):
+		return Act.CAREFUL
+	return a
+
+
+func _decide(i: int) -> int:
 	var options := evaluate(i)
 	var dam := _dam(i, options)
 	if dam >= 0:
@@ -1950,7 +1994,7 @@ func _update_catapults(delta: float) -> void:
 		if best < 0:
 			cat["cooldown"] = 0.3
 			continue
-		cat["cooldown"] = 1.0 / (float(spec["rate"]) * (1.0 + 0.3 * upgrades["catapult"]))
+		cat["cooldown"] = 1.0 / (catapult_rate() * (gunner_rate() if manned.has(cat["cell"]) else 1.0))
 		cat["arm"] = 1.0
 		cat["aim"] = (pos[best] - cp).angle()
 		# Lead the target a little along its path.

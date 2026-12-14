@@ -31,6 +31,7 @@ func _ready() -> void:
 	for k: String in ["day", "night", "drums", "swarm", "rain", "wind"]:
 		var p := AudioStreamPlayer.new()
 		p.volume_db = -80.0
+		p.bus = Profile.ensure_bus("Music")
 		add_child(p)
 		_players[k] = p
 	_thread = Thread.new()

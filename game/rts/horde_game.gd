@@ -111,7 +111,7 @@ func _new_game() -> void:
 	_mm.visible_instance_count = 0
 	camera.position = (Vector2(map.beacon) + Vector2(0.5, 0.5)) * TILE
 	_set_zoom(1)
-	_say("Day 1. Build walls and turrets, then start the night (Enter).")
+	_say("Day 1: build, then Enter.")
 	_last_phase = sim.phase
 	_refresh_ui()
 
@@ -818,7 +818,7 @@ func _apply_tool_inner(c: Vector2i) -> void:
 				sim._repair(c)
 		"crew":
 			if not sim.toggle_crew(c) and sim.crew == 0:
-				_say("No crew yet: rescue survivors (blue, waving) by walking the keeper to them.")
+				_say("No crew yet: rescue survivors (blue).")
 		_:
 			if sim.can_place(tool, c):
 				sim._place(tool, c)
@@ -917,7 +917,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_B:
 			if sim.bridge_at(_hover) >= 0:
 				if not sim.blow_bridge(_hover):
-					_say("Can't blow that: it's already down, or you need %d scrap." % Sim.BRIDGE_BLOW_COST)
+					_say("Needs %d scrap." % Sim.BRIDGE_BLOW_COST)
 		KEY_N:
 			_new_game()
 		KEY_H, KEY_F1:

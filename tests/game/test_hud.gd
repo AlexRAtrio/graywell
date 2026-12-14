@@ -54,3 +54,20 @@ func test_every_tip_and_manual_page_has_text() -> void:
 		assert_int(String(Coach.TIPS[id][1]).length()).is_greater(20)
 	for topic: String in GameHud.MANUAL:
 		assert_int(String(GameHud.MANUAL[topic]).length()).is_greater(50)
+
+
+func test_a_full_tonight_panel_fits() -> void:
+	var game: Node = auto_free(load("res://game/rts/horde_game.tscn").instantiate())
+	add_child(game)
+	await await_idle_frame()
+	var hud: GameHud = game.hud
+	hud.title_screen.visible = false
+	game.sim.night = 4
+	game.sim.weather = "fog"
+	game.sim.noise = 3
+	game.sim.wave_reason = "Answering your catapults: crushers, spitters. (a guess) Target: your catapult (south)."
+	hud._refresh_day()
+	await await_idle_frame()
+	await await_idle_frame()
+	var r := Rect2(hud._day.global_position, hud._day.size)
+	assert_bool(Rect2(0, GameHud.TOP, GameHud.W, GameHud.H - GameHud.TOP - GameHud.BOTTOM).encloses(r)).is_true()

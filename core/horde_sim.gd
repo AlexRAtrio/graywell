@@ -18,6 +18,12 @@ const BOSS_NIGHTS: Array[int] = [4, 8]
 const WARLORD_HP := 150
 const WARLORD_RALLY := 6.0        # tiles
 const WARLORD_SCRAP := 60
+# The overlord's roar: every ROAR_EVERY seconds, aliens within ROAR_RADIUS
+# stop running and go furious. It also tears through walls.
+const ROAR_EVERY := 14.0
+const ROAR_RADIUS := 10.0
+const ROAR_FURY := 5.0
+const WARLORD_DPS := 15.0
 const WAVE_SECONDS := 40.0     # how long a night's spawning lasts
 const SPAWN_POINTS: Array[int] = [2, 2, 3, 3, 3, 4, 4, 4]
 const CAPACITY := 10000
@@ -42,14 +48,14 @@ const RALLY_AT := 0.6
 const TYPE_WEIGHT := [0.84, 0.07, 0.05, 0.02, 0.02]
 const TYPE_FEAR := [1.0, 0.4, 1.2, 0.3, 0.8]
 const TYPE_HP := [1, 5, 1, 3, 2]
-const TYPE_SCRAP := [0.25, 1.2, 0.6, 2.0, 1.0]
+const TYPE_SCRAP := [0.15, 0.8, 0.4, 1.5, 0.7]
 const SNIPER_RANGE := 5.0
 const SNIPER_DAMAGE := 4.0
 const SNIPER_CHANCE := 0.08      # per sim step: chance a sniper takes a shot
 const OFFICER_CALM := 0.6        # share of the shock an officer cancels round him
 const SAPPER_DAMAGE := 70.0
 const SAPPER_RADIUS := 1.6
-const DAWN_SCRAP := 120        # paid at dawn, plus 40 per night survived
+const DAWN_SCRAP := 80         # paid at dawn, plus 30 per night survived
 const TYPE_FIELD := [0, 1, 0, 0, 2]
 const FIELD_BREAK_MULT := [1.0, 0.25, 0.03]
 const TYPE_DPS := [1.0, 4.0, 0.5, 1.0, 0.0]
@@ -111,6 +117,10 @@ const UPGRADES := {
 	"rate": {"label": "Gun fire rate +25%", "cost": [80, 130, 190], "max": 3},
 	"walls": {"label": "Wall HP +50%", "cost": [40, 70, 110], "max": 3},
 	"catapult": {"label": "Catapult reload +30%", "cost": [70, 120, 180], "max": 3},
+	"k_gun": {"label": "Keeper rifle: faster, further", "cost": [50, 90, 140], "max": 3, "keeper": true},
+	"k_speed": {"label": "Keeper boots +20% speed", "cost": [40, 70, 110], "max": 3, "keeper": true},
+	"k_armour": {"label": "Keeper armour +50% health", "cost": [50, 90, 140], "max": 3, "keeper": true},
+	"k_morale": {"label": "Crew morale: gunners and repairs faster", "cost": [60, 100, 150], "max": 3, "keeper": true},
 }
 # The adaptive horde: each night's makeup answers what it knows of your
 # defences. How much it adapts grows with what last night's survivors told it.
@@ -142,11 +152,11 @@ const WEATHER := {
 	"clear": {"range": 1.0, "light": 1.0, "speed": 1.0, "keeper": 1.0, "guess": 1.0, "sight": 1.0,
 		"text": "Clear night."},
 	"fog": {"range": 0.65, "light": 0.7, "speed": 1.0, "keeper": 1.0, "guess": 2.5, "sight": 0.5,
-		"text": "Fog: your guns reach a third less and lights are dimmer, but the swarm sees little and guesses badly."},
+		"text": "Fog: shorter range, dim lights. They see little."},
 	"rain": {"range": 0.9, "light": 0.7, "speed": 0.85, "keeper": 0.9, "guess": 1.0, "sight": 0.8,
-		"text": "Rain: the swarm is slowed, lights are dimmer."},
+		"text": "Rain: they're slowed, lights dim."},
 	"snow": {"range": 1.0, "light": 0.9, "speed": 0.85, "keeper": 0.75, "guess": 1.0, "sight": 1.0,
-		"text": "Snow: everyone is slowed and the river freezes over, so the swarm can cross anywhere."},
+		"text": "Snow: all slowed, the river freezes."},
 }
 const WEATHER_ODDS := {"clear": 0.4, "fog": 0.2, "rain": 0.2, "snow": 0.2}
 # Bridges: blow one (any time, Sell tool) to close a route; rebuild by day
@@ -176,6 +186,22 @@ const STANCE_T_PER_CAUTION := 0.02
 const STANCE_PATIENCE := 50.0           # seconds on the map before desperation sets in
 const STANCE_T_DECAY := 0.006           # comfort target lost per second after that
 const STANCE_T_MIN := 0.2
+const STANCE_T_PER_NIGHT := 0.02          # the swarm gets bolder night by night
+# Dam and break: an alien about to step into ground the swarm knows is deadly
+# doesn't go in alone. It holds at the edge until enough have gathered, then
+# they all go in together, furious, so they don't turn back halfway. Ones
+# that wait too long take the careful route round instead.
+const KILLZONE := 5.0                     # known danger that counts as deadly
+const DAM_SIZE := 30                      # aliens within DAM_RADIUS to go in
+const DAM_RADIUS := 3.0
+const DAM_PATIENCE := 20.0                # seconds at the edge before going round
+const BREAK_FURY := 1.5
+# Light and aim: guns miss a lot in the dark; in a floodlight or a flare they
+# always hit. Catapults lob into a flare's glow first: a flare says "here".
+const DARK_HIT := 0.7
+const FLARE_FOCUS := 4.0
+const BEACON_LIGHT := 3.5
+const DAM_FROM_NIGHT := 3
 const LOOKAHEAD := 4                    # cells along a field a prediction looks
 # Position values, stance per second for standing in a cell:
 const POS_DANGER := -0.012              # per point of danger the swarm marks there (capped)
@@ -270,6 +296,10 @@ var _lure := PackedInt32Array()         # per cell: index of a nearby defence ce
 var _scout_t := 0.0
 var _seen := {}                         # defences the scouts have reported tonight
 var warlord_at := Vector2(-999, -999)   # where the warlord is (off-map: none)
+var _roar_t := 0.0
+var roars := 0
+var misses := 0
+var ability_fx: Array[Dictionary] = []  # {kind, a, b}: drained by the game to animate
 var _warlord_sent := false        # per raider: caution score + 5 (0..10)
 var _replan_next := 0
 var _replan_wait := 0
@@ -320,7 +350,7 @@ var _rng := RandomNumberGenerator.new()
 var _keeper_path: Array[Vector2i] = []
 
 var beacon := Vector2i.ZERO
-var upgrades := {"range": 0, "rate": 0, "walls": 0, "catapult": 0}
+var upgrades := {"range": 0, "rate": 0, "walls": 0, "catapult": 0, "k_gun": 0, "k_speed": 0, "k_armour": 0, "k_morale": 0}
 ## Tonight's type mix (sums to 1) and why the horde chose it.
 var wave_weights: Array[float] = []
 var wave_reason := ""
@@ -346,9 +376,11 @@ var holding := PackedByteArray()
 ## Per alien: the action it chose (Act) and seconds to its next decision.
 var act := PackedByteArray()
 var decide_t := PackedFloat32Array()
+var dam_t := PackedFloat32Array()      # seconds spent waiting at a kill zone's edge
 ## Per map cell: the position value without the crowd term, refreshed twice
 ## a second (danger, light).
 var _pv := PackedFloat32Array()
+var _lit := PackedByteArray()           # 1 where a powered floodlight shines
 var _pv_t := 0.0
 ## Per warband: {stage (dist value to wait at, -1 none), cell, gathered,
 ## wait, spawned, lost, weight}.
@@ -396,7 +428,9 @@ func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int, p_water: Array[Vecto
 	for off: Vector2i in [Vector2i(-3, 0), Vector2i(3, 0)]:
 		_place("turret", beacon + off, true)
 	keeper = {"pos": Vector2(beacon + Vector2i(0, 2)), "range": 8.0, "rate": 4.0, "cooldown": 0.0, "target": -1, "best": 1e9}
-	keeper_hp = KEEPER_HP
+	for k: String in upgrades:
+		upgrades[k] = 0
+	keeper_hp = keeper_max_hp()
 	keeper_down = 0.0
 	_keeper_path.clear()
 	phase = "day"
@@ -447,12 +481,12 @@ func _check_pickups() -> void:
 			scrap += int(cache["scrap"])
 			noise += 1
 			events.append(["crash", kp])
-			messages.append("+%d scrap. The noise will draw about %d more aliens tonight." % [int(cache["scrap"]), roundi(WAVE_SIZE[night - 1] * NOISE_PER_CACHE)])
+			messages.append("+%d scrap (+%d aliens tonight)." % [int(cache["scrap"]), roundi(WAVE_SIZE[night - 1] * NOISE_PER_CACHE)])
 	for c: Vector2i in stranded.duplicate():
 		if kp.distance_to(Vector2(c)) < 1.5:
 			stranded.erase(c)
 			crew += 1
-			messages.append("A survivor joins you (crew %d). Use the Crew tool to man a gun; the rest repair at night." % crew)
+			messages.append("Survivor rescued (crew %d)." % crew)
 
 
 func power_supply() -> int:
@@ -522,7 +556,7 @@ func _crew_repair(delta: float) -> void:
 			worst = c
 	if worst.x >= 0:
 		var st: Dictionary = structures[worst]
-		st["hp"] = minf(float(st["max_hp"]), float(st["hp"]) + REPAIR_RATE * free * delta)
+		st["hp"] = minf(float(st["max_hp"]), float(st["hp"]) + REPAIR_RATE * (1.0 + 0.4 * upgrades["k_morale"]) * free * delta)
 
 
 ## Buys the next level of an upgrade by day. Returns false if it can't.
@@ -535,6 +569,9 @@ func buy_upgrade(what: String) -> bool:
 	upgrades[what] = lvl + 1
 	for st: Dictionary in turrets:
 		_apply_gun_upgrades(st)
+	_apply_keeper_upgrades()
+	if what == "k_armour":
+		keeper_hp += KEEPER_HP * 0.5
 	if what == "walls":
 		for c: Vector2i in structures:
 			var w: Dictionary = structures[c]
@@ -544,6 +581,36 @@ func buy_upgrade(what: String) -> bool:
 				w["hp"] = float(w["hp"]) + float(w["max_hp"]) - old
 		_repath_dirty = true
 	return true
+
+
+## The gun (pit or MG) at a cell, or {}.
+func turret_at(c: Vector2i) -> Dictionary:
+	for s: Dictionary in turrets:
+		if s["cell"] == c:
+			return s
+	return {}
+
+
+## Boulders per second, with the reload upgrade.
+func catapult_rate() -> float:
+	return float(BUILD["catapult"]["rate"]) * (1.0 + 0.3 * upgrades["catapult"])
+
+
+func keeper_max_hp() -> float:
+	return KEEPER_HP * (1.0 + 0.5 * upgrades["k_armour"])
+
+
+func keeper_range() -> float:
+	return (8.0 + upgrades["k_gun"]) * (wx("range") if phase == "night" else 1.0)
+
+
+func gunner_rate() -> float:
+	return GUNNER_RATE * (1.0 + 0.15 * upgrades["k_morale"])
+
+
+func _apply_keeper_upgrades() -> void:
+	keeper["range"] = keeper_range()
+	keeper["rate"] = 4.0 * (1.0 + 0.3 * upgrades["k_gun"])
 
 
 func upgrade_cost(what: String) -> int:
@@ -607,21 +674,21 @@ func plan_wave() -> void:
 		var biggest := maxf(maxf(walls, guns), maxf(cats, lit))
 		if biggest > 0.05:
 			if biggest == walls:
-				wave_reason = "They know about your walls: more bloaters and crushers."
+				wave_reason = "Answering your walls: bloaters, crushers."
 			elif biggest == guns:
-				wave_reason = "They know about your guns: more spitters."
+				wave_reason = "Answering your guns: spitters."
 			elif biggest == cats:
-				wave_reason = "They know about your catapults: crushers and spitters to rush them."
+				wave_reason = "Answering your catapults: crushers, spitters."
 			else:
-				wave_reason = "They know about your lights: more overseers to steady them."
+				wave_reason = "Answering your lights: overseers."
 			if _intel_share < 0.2:
-				wave_reason += " (Few got back last night, so it's mostly a guess.)"
+				wave_reason += " (a guess)"
 	if planner != null and night >= 2:
 		_pick_marked()
 		if marked.x >= 0:
 			var what: String = structures[marked]["kind"]
 			what = {"turret": "gun", "mg": "MG nest"}.get(what, what)
-			wave_reason += (" " if wave_reason != "" else "") + "They remember the %s to the %s and will go for it." % [what, _side(marked)]
+			wave_reason += (" " if wave_reason != "" else "") + "Target: your %s (%s)." % [what, _side(marked)]
 	var sum := 0.0
 	for w: float in wave_weights:
 		sum += w
@@ -642,7 +709,7 @@ func _corpse(at: Vector2, push_dir: Vector2, t: int, blast: float = 1.0) -> void
 
 
 func _alloc() -> void:
-	for arr_name: String in ["pos", "prev", "courage", "bucket_of", "kind", "hp", "fleeing", "flee_t", "born", "stepped_at", "caution", "boss", "scout", "nerve", "fury", "pace", "flash", "group", "holding", "act", "decide_t"]:
+	for arr_name: String in ["pos", "prev", "courage", "bucket_of", "kind", "hp", "fleeing", "flee_t", "born", "stepped_at", "caution", "boss", "scout", "nerve", "fury", "pace", "flash", "group", "holding", "act", "decide_t", "dam_t"]:
 		var arr: Variant = get(arr_name)
 		arr.resize(CAPACITY)
 		set(arr_name, arr)
@@ -834,7 +901,7 @@ func _remove_structure_only(c: Vector2i) -> void:
 	if manned.has(c):
 		manned.erase(c)
 		crew -= 1
-		messages.append("The gunner at that gun was killed (crew %d)." % crew)
+		messages.append("A gunner was killed (crew %d)." % crew)
 	_recompute_power()
 	_repath_dirty = true
 	structures_changed = true
@@ -891,7 +958,7 @@ func _start_night() -> void:
 	for k: String in cooldowns:
 		cooldowns[k] = 0.0
 	_flares.clear()
-	messages.append(("BOSS NIGHT %d: about %d aliens, and a overlord." if night in BOSS_NIGHTS else "Night %d: about %d aliens.") % [night, to_spawn])
+	messages.append(("Night %d: %d aliens and the OVERLORD." if night in BOSS_NIGHTS else "Night %d: %d aliens.") % [night, to_spawn])
 
 
 func _end_night() -> void:
@@ -899,7 +966,7 @@ func _end_night() -> void:
 	if keeper_down > 0.0:
 		keeper["pos"] = Vector2(beacon + Vector2i(0, 1))
 	keeper_down = 0.0
-	keeper_hp = KEEPER_HP
+	keeper_hp = keeper_max_hp()
 	var share := clampf(survivors / INTEL_FULL, 0.0, 1.0)
 	_intel_share = share
 	planner.remember(share)
@@ -907,16 +974,16 @@ func _end_night() -> void:
 	survivors = 0
 	if night >= NIGHTS:
 		phase = "won"
-		messages.append("The rescue ship landed. You held all %d nights! Press N for a new game." % NIGHTS)
+		messages.append("The ship has landed! You held all %d nights." % NIGHTS)
 	else:
-		var pay := DAWN_SCRAP + 40 * night
+		var pay := DAWN_SCRAP + 30 * night
 		scrap += pay
 		night += 1
 		phase = "day"
 		_pick_spawn_points()
 		plan_wave()
 		_scatter_finds()
-		messages.append("Night cleared, +%d scrap at dawn. %d%% of what the horde saw got back to it (red on the map). Day %d: build, then Enter." % [pay, roundi(share * 100.0), night])
+		messages.append("Dawn: +%d scrap. %d%% of what they saw got back." % [pay, roundi(share * 100.0)])
 
 
 func _spawn_tick(delta: float) -> void:
@@ -948,6 +1015,7 @@ func _spawn_tick(delta: float) -> void:
 		_add_raider(at)
 		if night in BOSS_NIGHTS and not _warlord_sent and to_spawn < WAVE_SIZE[night - 1] / 2 and n < CAPACITY:
 			_warlord_sent = true
+			_roar_t = 4.0
 			_add_raider(at)
 			var w := n - 1
 			kind[w] = 3
@@ -955,7 +1023,7 @@ func _spawn_tick(delta: float) -> void:
 			boss[w] = 1
 			courage[w] = 1.0
 			caution[w] = 0
-			messages.append("The OVERLORD has arrived! It rallies his aliens: kill it and the horde breaks.")
+			messages.append("The OVERLORD is here. Kill it to break them.")
 
 
 func _add_raider(at: Vector2) -> void:
@@ -1003,6 +1071,7 @@ func _add_raider(at: Vector2) -> void:
 	flash[i] = 0.0
 	act[i] = Act.PUSH
 	decide_t[i] = _rng.randf() * DECIDE_EVERY
+	dam_t[i] = 0.0
 	# Nerve varies a lot between individuals: most are steady, some brittle,
 	# a few fearless.
 	nerve[i] = clampf(_rng.randfn(0.85, 0.35), 0.25, 1.7)
@@ -1041,6 +1110,7 @@ func _remove_raider(i: int) -> void:
 		holding[i] = holding[n]
 		act[i] = act[n]
 		decide_t[i] = decide_t[n]
+		dam_t[i] = dam_t[n]
 		flee_t[i] = flee_t[n]
 		born[i] = born[n]
 		stepped_at[i] = stepped_at[n]
@@ -1100,6 +1170,10 @@ func _step(from: int, to: int, dt: float) -> void:
 		if boss[i]:
 			c = 1.0
 			warlord_at = p
+			_roar_t -= dt
+			if _roar_t <= 0.0:
+				_roar_t = ROAR_EVERY
+				_roar(p)
 		if fury[i] > 0.0:
 			fury[i] -= dt
 			c = maxf(c, 0.9)
@@ -1150,7 +1224,7 @@ func _step(from: int, to: int, dt: float) -> void:
 					_sapper_blast(Vector2(ahead))
 					_kill(i, Vector2.ZERO, 2.0)
 					continue
-				_damage_structure(ahead, TYPE_DPS[t] * dt)
+				_damage_structure(ahead, (WARLORD_DPS if boss[i] else TYPE_DPS[t]) * dt)
 				speed = 0.0
 		# The bloodthirsty go for any gun or light they pass.
 		if not fleeing[i] and scout[i] == 0 and a != Act.HOLD and (a == Act.CHARGE or caution[i] <= AGGRO_CAUTION) and _lure.size() > 0:
@@ -1265,7 +1339,7 @@ func _clear_line(a: Vector2, b: Vector2) -> bool:
 ## Time on the map wears it down too: stragglers get desperate.
 func comfort_target(i: int) -> float:
 	var age := maxf(0.0, _night_time - born[i] - STANCE_PATIENCE)
-	return maxf(STANCE_T_MIN, STANCE_T_BASE + (caution[i] - 5) * STANCE_T_PER_CAUTION - age * STANCE_T_DECAY)
+	return maxf(STANCE_T_MIN, STANCE_T_BASE - STANCE_T_PER_NIGHT * (night - 1) + (caution[i] - 5) * STANCE_T_PER_CAUTION - age * STANCE_T_DECAY)
 
 
 ## Stance per second for standing at p: what the swarm knows of the danger
@@ -1284,6 +1358,15 @@ func position_value(p: Vector2) -> float:
 func _refresh_pv() -> void:
 	var cells := grid.cell_count()
 	_pv.resize(cells)
+	_lit.resize(cells)
+	_lit.fill(0)
+	# The beacon's own lamp lights the ground round it.
+	var br := ceili(BEACON_LIGHT)
+	for dy: int in range(-br, br + 1):
+		for dx: int in range(-br, br + 1):
+			var q := beacon + Vector2i(dx, dy)
+			if grid.in_bounds(q) and dx * dx + dy * dy <= BEACON_LIGHT * BEACON_LIGHT:
+				_lit[grid.index_of(q)] = 1
 	for ix: int in range(cells):
 		var d := minf(planner.danger[ix] + planner.known[ix], POS_DANGER_CAP)
 		_pv[ix] = d * POS_DANGER + (POS_QUIET if d < 0.5 else 0.0)
@@ -1299,6 +1382,7 @@ func _refresh_pv() -> void:
 					var ix := grid.index_of(q)
 					var d := minf(planner.danger[ix] + planner.known[ix], POS_DANGER_CAP)
 					_pv[ix] = d * POS_DANGER + POS_LIT
+					_lit[ix] = 1
 
 
 func _act_field(t: int, a: int) -> int:
@@ -1353,10 +1437,113 @@ func evaluate(i: int) -> Array:
 	return out
 
 
+## In a flare's glow.
+func flare_lit(p: Vector2) -> bool:
+	var r: float = ABILITIES["flare"]["radius"]
+	for f: Dictionary in _flares:
+		if p.distance_squared_to(f["p"]) < r * r:
+			return true
+	return false
+
+
+## Lit by a powered floodlight or a flare: guns don't miss there.
+func is_lit(p: Vector2) -> bool:
+	if _lit.size() == grid.cell_count():
+		var c := Vector2i(clampi(roundi(p.x), 0, MAP_W - 1), clampi(roundi(p.y), 0, MAP_H - 1))
+		if _lit[grid.index_of(c)] != 0:
+			return true
+	return flare_lit(p)
+
+
+## Known danger at a cell (what the swarm has learned plus fresh deaths).
+func _deadly(c: Vector2i) -> float:
+	var ix := grid.index_of(c)
+	return planner.danger[ix] + planner.known[ix]
+
+
+## How many aliens stand within r tiles of p (from the bucket counts).
+func crowd_near(p: Vector2, r: float) -> int:
+	var k := ceili(r / BUCKET)
+	var bx := clampi(floori(p.x / BUCKET), 0, _bw - 1)
+	var by := clampi(floori(p.y / BUCKET), 0, dens.size() / _bw - 1)
+	var total := 0
+	for y: int in range(maxi(0, by - k), mini(dens.size() / _bw, by + k + 1)):
+		var row := y * _bw
+		for x: int in range(maxi(0, bx - k), mini(_bw, bx + k + 1)):
+			total += dens[row + x]
+	return total
+
+
+## Dam and break, for an alien whose way ahead runs into a kill zone while it
+## still stands outside one: hold at the edge, charge in with the crowd once
+## it's big enough, or go round after waiting too long. -1: not at a dam.
+func _dam(i: int, options: Array) -> int:
+	if night < DAM_FROM_NIGHT or scout[i] != 0 or boss[i] != 0 or fury[i] > 0.0:
+		return -1
+	var c := Vector2i(clampi(roundi(pos[i].x), 0, MAP_W - 1), clampi(roundi(pos[i].y), 0, MAP_H - 1))
+	if _deadly(c) >= KILLZONE:
+		return -1   # already in it: the usual weighing
+	var push_dest := _lookahead(i, Act.PUSH)
+	if _deadly(push_dest) < KILLZONE:
+		dam_t[i] = 0.0
+		return -1
+	if crowd_near(pos[i], DAM_RADIUS) >= DAM_SIZE:
+		# Break: everyone at the edge goes in together.
+		_break_dam(pos[i])
+		return Act.CHARGE
+	dam_t[i] += DECIDE_EVERY
+	if dam_t[i] > DAM_PATIENCE and _deadly(_lookahead(i, Act.CAREFUL)) < KILLZONE:
+		return Act.CAREFUL
+	return Act.HOLD
+
+
+## The overlord's roar: the swarm around it rallies and charges.
+func _roar(p: Vector2) -> void:
+	roars += 1
+	var r2 := ROAR_RADIUS * ROAR_RADIUS
+	for j: int in range(n):
+		if pos[j].distance_squared_to(p) < r2 and scout[j] == 0:
+			if fleeing[j]:
+				_set_fleeing(j, false)
+				flee_t[j] = 0.0
+			courage[j] = maxf(courage[j], 0.9)
+			fury[j] = maxf(fury[j], ROAR_FURY)
+	events.append(["roar", p])
+	_blasts.append({"p": p, "t": 0.0, "r": ROAR_RADIUS, "roar": true})
+	if roars == 1:
+		messages.append("The overlord roars: the swarm charges!")
+
+
+func _break_dam(p: Vector2) -> void:
+	var r2 := DAM_RADIUS * DAM_RADIUS
+	for j: int in range(n):
+		if not fleeing[j] and scout[j] == 0 and pos[j].distance_squared_to(p) < r2:
+			fury[j] = maxf(fury[j], BREAK_FURY)
+			act[j] = Act.CHARGE
+
+
+## Where action a's field leads alien i in LOOKAHEAD steps.
+func _lookahead(i: int, a: int) -> Vector2i:
+	var dest := Vector2i(clampi(roundi(pos[i].x), 0, MAP_W - 1), clampi(roundi(pos[i].y), 0, MAP_H - 1))
+	var f := flows[_act_field(kind[i], a)]
+	for _k: int in range(LOOKAHEAD):
+		var d: Vector2 = f[grid.index_of(dest)]
+		if d == Vector2.ZERO:
+			break
+		var nx := dest + Vector2i(d.round())
+		if not grid.in_bounds(nx):
+			break
+		dest = nx
+	return dest
+
+
 ## v1's rule: the most useful action that keeps the stance in the band, or
 ## failing that the one that lands closest to it.
 func decide(i: int) -> int:
 	var options := evaluate(i)
+	var dam := _dam(i, options)
+	if dam >= 0:
+		return dam
 	var tgt := comfort_target(i)
 	var best := -1
 	var best_u := -1e9
@@ -1398,7 +1585,7 @@ func _begin_weather() -> void:
 	_wx_speed = wx("speed")
 	for st: Dictionary in turrets:
 		_apply_gun_upgrades(st)
-	keeper["range"] = 8.0 * wx("range")
+	_apply_keeper_upgrades()
 	if weather == "snow" and not water.is_empty():
 		_set_frozen(true)
 	_refresh_pv()
@@ -1409,7 +1596,7 @@ func _end_weather() -> void:
 	phase = "dawn"   # so the guns get their clear-weather range back
 	for st: Dictionary in turrets:
 		_apply_gun_upgrades(st)
-	keeper["range"] = 8.0
+	_apply_keeper_upgrades()
 	_wx_speed = 1.0
 
 
@@ -1425,7 +1612,7 @@ func _set_frozen(on: bool) -> void:
 		grid.set_terrain(c, TileGrid.Terrain.OPEN if on else TileGrid.Terrain.ROCK)
 	_terrain_changed()
 	if on:
-		messages.append("The river has frozen over: the swarm can cross anywhere tonight.")
+		messages.append("The river has frozen.")
 
 
 func _terrain_changed() -> void:
@@ -1528,7 +1715,7 @@ func _check_last_stand() -> void:
 			fury[i] = 1e6
 			courage[i] = 1.0
 	if n >= 5:
-		messages.append("The last %d are throwing themselves at you!" % n)
+		messages.append("The last %d charge!" % n)
 
 
 ## Seeing a building fall or the keeper drop emboldens everyone near.
@@ -1561,6 +1748,9 @@ func _shoot(s: Dictionary, delta: float, color: Color) -> void:
 	events.append(["mg" if s.get("mg", false) else "shot", Vector2(s["pos"])])
 	s["target"] = -1
 	s["best"] = 1e9
+	if not is_lit(pos[i]) and _rng.randf() > DARK_HIT:
+		misses += 1
+		return   # a miss in the dark
 	hp[i] -= 1
 	flash[i] = 0.12
 	var push_dir := (pos[i] - Vector2(s["pos"])).normalized()
@@ -1569,6 +1759,7 @@ func _shoot(s: Dictionary, delta: float, color: Color) -> void:
 		var g := THREAT_GUESS * wx("guess")
 		var guess := Vector2(s["pos"]) + Vector2(_rng.randf_range(-g, g), _rng.randf_range(-g, g))
 		planner.add_threat_area(guess, r * 0.8, THREAT_PER_KILL)
+		s["kills"] = int(s.get("kills", 0)) + 1
 		_kill(i, push_dir)
 	else:
 		# A hit that doesn't kill still staggers them back.
@@ -1588,7 +1779,7 @@ func _kill(i: int, push_dir: Vector2 = Vector2.ZERO, blast: float = 1.0) -> void
 		for k: int in range(3):
 			_scare(pos[i], 10.0, true)
 		_blasts.append({"p": pos[i], "t": 0.0, "r": 3.0})
-		messages.append("The overlord is dead! The horde's nerve breaks. (+%d scrap)" % WARLORD_SCRAP)
+		messages.append("The overlord is dead! (+%d scrap)" % WARLORD_SCRAP)
 	var b := bucket_of[i]
 	_corpse(pos[i], push_dir, kind[i], blast)
 	_add_danger(pos[i], DANGER_PER_DEATH, 2)
@@ -1638,8 +1829,9 @@ func _update_catapults(delta: float) -> void:
 			var dd := pos[i].distance_to(cp)
 			if fleeing[i] or dd > float(spec["range"]) * wx("range") or dd < float(spec["min_range"]):
 				continue
-			if dens[bucket_of[i]] > best_d:
-				best_d = dens[bucket_of[i]]
+			var score := dens[bucket_of[i]] * (int(FLARE_FOCUS) if flare_lit(pos[i]) else 1)
+			if score > best_d:
+				best_d = score
 				best = i
 		if best < 0:
 			cat["cooldown"] = 0.3
@@ -1689,7 +1881,7 @@ func _type_actions(i: int, t: int, b: int) -> void:
 				var kind_hit: String = structures[best]["kind"]
 				_damage_structure(best, SNIPER_DAMAGE)
 				if kind_hit == "generator" and not structures.has(best):
-					messages.append("Spitters took out a generator! The lights are failing.")
+					messages.append("Spitters destroyed a generator!")
 				return
 	elif t == 3:
 		for dy: int in [-2, -1, 0, 1, 2]:
@@ -1816,7 +2008,7 @@ func _update_bands(delta: float) -> void:
 			lost_total += int(bd["lost"])
 		if best >= 0 and lost_total >= 40 and float(bands[best]["weight"]) >= 1.3 and not bool(bands[best].get("told", false)):
 			bands[best]["told"] = true
-			messages.append("The swarm is shifting %s, where it's losing fewest." % _side(spawn_points[best]))
+			messages.append("The swarm shifts %s." % _side(spawn_points[best]))
 
 
 func _charge(k: int) -> void:
@@ -1830,7 +2022,7 @@ func _charge(k: int) -> void:
 	bands[k]["wait"] = 0.0
 	if count >= 15:
 		events.append(["roar", Vector2(bands[k]["cell"])])
-		messages.append("A pack of %d is charging from the %s!" % [count, _side(spawn_points[k])])
+		messages.append("%d charging from the %s!" % [count, _side(spawn_points[k])])
 
 
 func _pick_band() -> int:
@@ -1919,7 +2111,7 @@ func _maybe_fury(at: Vector2, dead: int) -> void:
 			took += 1
 	if took >= 10:
 		events.append(["roar", at])
-		messages.append("%d aliens are pressing on through the slaughter!" % took)
+		messages.append("%d push through, furious!" % took)
 
 
 ## The keeper's shout: a burst of fear where you click (night, on a cooldown).
@@ -1950,17 +2142,17 @@ func _update_keeper(delta: float) -> void:
 	if keeper_down > 0.0:
 		keeper_down -= delta
 		if keeper_down <= 0.0:
-			keeper_hp = KEEPER_HP
+			keeper_hp = keeper_max_hp()
 			keeper["pos"] = Vector2(beacon + Vector2i(0, 1))
-			messages.append("The keeper is back on their feet at the beacon.")
+			messages.append("The keeper is back up.")
 	elif keeper_hp <= 0.0:
 		keeper_down = KEEPER_DOWN
 		_cheer(keeper["pos"], 8.0)
 		_keeper_path.clear()
 		_corpse(keeper["pos"], Vector2.from_angle(_rng.randf() * TAU), 0, 0.3)
-		messages.append("The keeper is down! Back in %d s." % int(KEEPER_DOWN))
+		messages.append("Keeper down! Back in %d s." % int(KEEPER_DOWN))
 	else:
-		keeper_hp = minf(KEEPER_HP, keeper_hp + 0.3 * delta)
+		keeper_hp = minf(keeper_max_hp(), keeper_hp + 0.3 * delta)
 
 
 ## Night left-click: use the selected ability at the cursor.
@@ -1976,7 +2168,8 @@ func use_ability(name: String, at: Vector2) -> bool:
 				at = kp + (at - kp).normalized() * float(spec["range"])
 			_flares.append({"p": at, "t": float(spec["seconds"])})
 			_scare(at, float(spec["radius"]), true)
-			_tracers.append({"a": kp, "b": at, "t": 0.3, "color": Color("#ff7a2f")})
+			ability_fx.append({"kind": "flare", "a": kp, "b": at})
+			events.append(["flare", at])
 		"charge":
 			# Dash toward the cursor, bowling over everything on the way.
 			var dir := (at - kp).normalized()
@@ -1996,9 +2189,10 @@ func use_ability(name: String, at: Vector2) -> bool:
 			for i: int in hit:
 				_kill(i, (pos[i] - kp).normalized().lerp(dir, 0.5).normalized(), 1.8)
 			_scare(end, 2.5, true)
+			ability_fx.append({"kind": "charge", "a": kp, "b": end})
+			events.append(["zap", end])
 			keeper["pos"] = end
 			_keeper_path.clear()
-			_blasts.append({"p": end, "t": 0.0, "r": 1.2})
 		"fix":
 			var r: float = spec["radius"]
 			var fixed := 0
@@ -2022,7 +2216,7 @@ func _move_keeper(delta: float) -> void:
 		return
 	var target := Vector2(_keeper_path[0])
 	var p: Vector2 = keeper["pos"]
-	var step := 3.0 * delta * (wx("keeper") if phase == "night" else 1.0)
+	var step: float = 3.0 * (1.0 + 0.2 * upgrades["k_speed"]) * delta * (wx("keeper") if phase == "night" else 1.0)
 	if p.distance_to(target) <= step:
 		keeper["pos"] = target
 		_keeper_path.pop_front()
@@ -2058,7 +2252,7 @@ func _night_frame(delta: float) -> void:
 			_replan_next = (_replan_next + 1) % flows.size()
 	for s: Dictionary in turrets:
 		if is_powered(s["cell"]):
-			_shoot(s, delta * (GUNNER_RATE if manned.has(s["cell"]) else 1.0), Color("#ffe27a"))
+			_shoot(s, delta * (gunner_rate() if manned.has(s["cell"]) else 1.0), Color("#ffe27a"))
 	_crew_repair(delta)
 	_update_bands(delta)
 	_check_last_stand()
@@ -2079,6 +2273,6 @@ func _night_frame(delta: float) -> void:
 	_splats = _splats.filter(func(f: Dictionary) -> bool: return float(f["t"]) > 0.0)
 	if beacon_hp <= 0:
 		phase = "lost"
-		messages.append("The beacon went dark on night %d. Press N for a new game." % night)
+		messages.append("The beacon went dark on night %d." % night)
 	elif to_spawn <= 0 and n == 0:
 		_end_night()

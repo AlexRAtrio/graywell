@@ -54,7 +54,7 @@ func _process(delta: float) -> void:
 	_fade("day", music_db if not night else -80.0, delta)
 	_fade("night", music_db - 2.0 if night else -80.0, delta)
 	_fade("drums", music_db - 4.0 + 6.0 * danger if night and danger > 0.05 else -80.0, delta)
-	_fade("swarm", ambience_db - 14.0 + 14.0 * swarm if night and swarm > 0.02 else -80.0, delta)
+	_fade("swarm", ambience_db - 24.0 + 10.0 * swarm if night and swarm > 0.02 else -80.0, delta)
 	_fade("rain", ambience_db - 4.0 if night and weather == "rain" else -80.0, delta)
 	_fade("wind", ambience_db - 6.0 if night and weather in ["snow", "fog"] else -80.0, delta)
 

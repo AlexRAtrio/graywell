@@ -10,20 +10,20 @@ const BOX_W := 190.0
 
 ## id -> [title, text]. Kept short: the manual has the long version.
 const TIPS := {
-	"beacon": ["Your beacon", "Hold it for 8 nights until the rescue ship lands. Every alien that reaches it takes 1 of its 100 HP."],
-	"build": ["Build by day", "Time is stopped. Pick a tool here (or keys 1-0) and left-click the map. Drag to build a line of walls."],
-	"route": ["Their route", "Red markers are where tonight's swarm comes from; the red line is the way it will walk. It bends as you build: lead it past your guns."],
-	"tonight": ["Tonight", "Who's coming, the weather, and upgrades for your defences and your keeper."],
-	"start": ["Ready?", "Start the night when you're set. Your guns and keeper fire on their own."],
-	"night": ["The swarm", "Point at an alien to see what it is and what it's thinking. Right-click moves your keeper; 1-3 pick an ability, left-click uses it."],
-	"dark": ["Light helps aim", "Guns miss a lot in the dark. In a floodlight, a flare or the beacon's glow, every shot hits. Catapults aim into a flare."],
-	"power": ["No power", "Floodlights and MG bunkers need 2 power each. The beacon gives 4: build a Generator (9) for 6 more."],
-	"cache": ["Scavenging", "Crates of scrap (brown) and stranded survivors (blue) appear by day. Right-click to walk your keeper over them. Crates are noisy: more aliens tonight."],
-	"crew": ["A survivor", "Use the Crew tool (0) on a gun to man it: it fires 60% faster. Spare crew repair buildings at night."],
-	"massing": ["Massing", "From night 2 warbands gather out of range, then charge together. Have something waiting where they'll come."],
-	"killzone": ["They learn", "From night 3 the swarm won't trickle into a spot where it keeps dying: it waits for a crowd and rushes it, or goes round."],
-	"overlord": ["The OVERLORD", "Huge, never panics, and roars to make the swarm stop running and charge. Kill it and they break."],
-	"weather": ["Weather", "Each night has weather, shown top left. Fog shortens your guns, rain slows the swarm, snow freezes the river."],
+	"beacon": ["Your beacon", "Keep it alive for 8 nights. Each alien that reaches it costs 1 HP."],
+	"build": ["Build", "Time is stopped by day. Pick a tool, click the map. Drag for walls."],
+	"route": ["Their route", "The red line is where they'll walk. Build to bend it past your guns."],
+	"tonight": ["Tonight", "Who's coming, the weather, and upgrades."],
+	"start": ["Ready?", "Start the night here, or press Enter."],
+	"night": ["The swarm", "Hover an alien to read it. Right-click moves your keeper; 1-3 abilities."],
+	"dark": ["Light helps aim", "Guns miss in the dark. In light, every shot hits."],
+	"power": ["No power", "Lights and MGs need power. Build a Generator (9)."],
+	"cache": ["Scavenge", "Right-click to walk the keeper over crates and survivors."],
+	"crew": ["Crew", "Use the Crew tool (0) on a gun: it fires faster."],
+	"massing": ["Massing", "Warbands gather out of range, then charge together."],
+	"killzone": ["They learn", "They won't trickle into a kill zone: they mass and rush it, or go round."],
+	"overlord": ["The OVERLORD", "Its roar makes them charge. Kill it and they break."],
+	"weather": ["Weather", "Tonight's weather changes range, speed and light. See the Tonight panel."],
 }
 
 var game: Node

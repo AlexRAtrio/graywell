@@ -72,7 +72,7 @@ var _day: PanelContainer
 var _day_title: Label
 var _day_weather: Label
 var _day_weather_icon: TextureRect
-var _day_rows: VBoxContainer
+var _day_rows: GridContainer
 var _day_reason: Label
 var _upgrade_buttons := {}
 var _tip: PanelContainer
@@ -343,9 +343,8 @@ func _build_bottom(root: Control) -> void:
 	_speed.pressed.connect(func() -> void: game._toggle_speed())
 	root.add_child(_speed)
 	_hint = _label("", DIM, 9)
-	_hint.position = Vector2(W - 330, H - BOTTOM - 13)
-	_hint.size = Vector2(326, 12)
-	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_hint.position = Vector2(6, H - BOTTOM - 13)
+	_hint.size = Vector2(300, 12)
 	root.add_child(_hint)
 
 
@@ -464,14 +463,16 @@ func _build_day(root: Control) -> void:
 	_day_weather.custom_minimum_size = Vector2(146, 0)
 	wrow.add_child(_day_weather)
 	box.add_child(wrow)
-	_day_rows = VBoxContainer.new()
-	_day_rows.add_theme_constant_override("separation", 0)
+	_day_rows = GridContainer.new()
+	_day_rows.columns = 2
+	_day_rows.add_theme_constant_override("h_separation", 6)
+	_day_rows.add_theme_constant_override("v_separation", 0)
 	box.add_child(_day_rows)
 	_day_reason = _label("", Color("#ff9a80"), 9)
 	_day_reason.autowrap_mode = TextServer.AUTOWRAP_WORD
 	_day_reason.custom_minimum_size = Vector2(160, 0)
 	box.add_child(_day_reason)
-	for section: Array in [["UPGRADES: DEFENCES", false], ["UPGRADES: KEEPER AND CREW", true]]:
+	for section: Array in [["DEFENCES", false], ["KEEPER", true]]:
 		box.add_child(_label(section[0], AMBER, 9))
 		var grid := GridContainer.new()
 		grid.columns = 2
@@ -523,13 +524,11 @@ func _refresh_day() -> void:
 	if not _day.visible:
 		return
 	var extra := roundi(HordeSim.WAVE_SIZE[sim.night - 1] * HordeSim.NOISE_PER_CACHE * sim.noise)
-	_day_title.text = "TONIGHT  ·  night %d of %d" % [sim.night, HordeSim.NIGHTS]
+	_day_title.text = "TONIGHT  %d%s" % [HordeSim.WAVE_SIZE[sim.night - 1] + extra, " + OVERLORD" if sim.night in HordeSim.BOSS_NIGHTS else " aliens"]
 	_day_weather_icon.texture = UiIcons.get_icon(WEATHER_ICON.get(sim.weather, "moon"))
 	_day_weather.text = sim.weather_text()
 	for c: Node in _day_rows.get_children():
 		c.queue_free()
-	var total := _label("~%d aliens%s" % [HordeSim.WAVE_SIZE[sim.night - 1] + extra, ("  (+%d from noise)" % extra) if extra > 0 else ""], TEXT, 10)
-	_day_rows.add_child(total)
 	var counts := sim.wave_counts()
 	for j: int in range(counts.size()):
 		if counts[j] <= 0:
@@ -537,12 +536,14 @@ func _refresh_day() -> void:
 		var r := HBoxContainer.new()
 		r.add_theme_constant_override("separation", 3)
 		r.add_child(_pawn_icon(j))
-		r.add_child(_label("%d %s" % [counts[j], HordeSim.TYPE_NAMES[j]], DIM, 9))
+		r.add_child(_label(str(counts[j]), DIM, 9))
+		r.tooltip_text = HordeSim.TYPE_NAMES[j]
+		r.mouse_filter = Control.MOUSE_FILTER_PASS
 		_day_rows.add_child(r)
-	if sim.night in HordeSim.BOSS_NIGHTS:
-		_day_rows.add_child(_label("and the OVERLORD", RED, 9))
 	_day_reason.text = sim.wave_reason
 	_day_reason.visible = sim.wave_reason != ""
+	_day.reset_size()
+	_day.position.x = W - _day.size.x - 4
 	for k: String in _upgrade_buttons:
 		var cost := sim.upgrade_cost(k)
 		var b: Button = _upgrade_buttons[k]
@@ -1035,12 +1036,11 @@ func _hint_text() -> String:
 	var sim: HordeSim = game.sim
 	match sim.phase:
 		"day":
-			return "Left-click: %s · drag for a line · right-click: move keeper · Enter: night" % (
-				game.tool if game.tool in ["sell", "repair", "crew"] else "build")
+			return "Right-click: move keeper"
 		"night":
 			if game._paused:
-				return "Paused · Space to resume · hover an alien to see its mind"
-			return "Left-click: %s · right-click: move keeper · hover an alien to see its mind" % game.ability
+				return "Paused (Space)"
+			return "Left-click: %s · right-click: move" % game.ability
 	return "N: new game"
 
 

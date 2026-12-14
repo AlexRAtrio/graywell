@@ -152,11 +152,11 @@ const WEATHER := {
 	"clear": {"range": 1.0, "light": 1.0, "speed": 1.0, "keeper": 1.0, "guess": 1.0, "sight": 1.0,
 		"text": "Clear night."},
 	"fog": {"range": 0.65, "light": 0.7, "speed": 1.0, "keeper": 1.0, "guess": 2.5, "sight": 0.5,
-		"text": "Fog: your guns reach a third less and lights are dimmer, but the swarm sees little and guesses badly."},
+		"text": "Fog: shorter range, dim lights. They see little."},
 	"rain": {"range": 0.9, "light": 0.7, "speed": 0.85, "keeper": 0.9, "guess": 1.0, "sight": 0.8,
-		"text": "Rain: the swarm is slowed, lights are dimmer."},
+		"text": "Rain: they're slowed, lights dim."},
 	"snow": {"range": 1.0, "light": 0.9, "speed": 0.85, "keeper": 0.75, "guess": 1.0, "sight": 1.0,
-		"text": "Snow: everyone is slowed and the river freezes over, so the swarm can cross anywhere."},
+		"text": "Snow: all slowed, the river freezes."},
 }
 const WEATHER_ODDS := {"clear": 0.4, "fog": 0.2, "rain": 0.2, "snow": 0.2}
 # Bridges: blow one (any time, Sell tool) to close a route; rebuild by day
@@ -480,12 +480,12 @@ func _check_pickups() -> void:
 			scrap += int(cache["scrap"])
 			noise += 1
 			events.append(["crash", kp])
-			messages.append("+%d scrap. The noise will draw about %d more aliens tonight." % [int(cache["scrap"]), roundi(WAVE_SIZE[night - 1] * NOISE_PER_CACHE)])
+			messages.append("+%d scrap (+%d aliens tonight)." % [int(cache["scrap"]), roundi(WAVE_SIZE[night - 1] * NOISE_PER_CACHE)])
 	for c: Vector2i in stranded.duplicate():
 		if kp.distance_to(Vector2(c)) < 1.5:
 			stranded.erase(c)
 			crew += 1
-			messages.append("A survivor joins you (crew %d). Use the Crew tool to man a gun; the rest repair at night." % crew)
+			messages.append("Survivor rescued (crew %d)." % crew)
 
 
 func power_supply() -> int:
@@ -673,21 +673,21 @@ func plan_wave() -> void:
 		var biggest := maxf(maxf(walls, guns), maxf(cats, lit))
 		if biggest > 0.05:
 			if biggest == walls:
-				wave_reason = "They know about your walls: more bloaters and crushers."
+				wave_reason = "Answering your walls: bloaters, crushers."
 			elif biggest == guns:
-				wave_reason = "They know about your guns: more spitters."
+				wave_reason = "Answering your guns: spitters."
 			elif biggest == cats:
-				wave_reason = "They know about your catapults: crushers and spitters to rush them."
+				wave_reason = "Answering your catapults: crushers, spitters."
 			else:
-				wave_reason = "They know about your lights: more overseers to steady them."
+				wave_reason = "Answering your lights: overseers."
 			if _intel_share < 0.2:
-				wave_reason += " (Few got back last night, so it's mostly a guess.)"
+				wave_reason += " (a guess)"
 	if planner != null and night >= 2:
 		_pick_marked()
 		if marked.x >= 0:
 			var what: String = structures[marked]["kind"]
 			what = {"turret": "gun", "mg": "MG nest"}.get(what, what)
-			wave_reason += (" " if wave_reason != "" else "") + "They remember the %s to the %s and will go for it." % [what, _side(marked)]
+			wave_reason += (" " if wave_reason != "" else "") + "Target: your %s (%s)." % [what, _side(marked)]
 	var sum := 0.0
 	for w: float in wave_weights:
 		sum += w
@@ -900,7 +900,7 @@ func _remove_structure_only(c: Vector2i) -> void:
 	if manned.has(c):
 		manned.erase(c)
 		crew -= 1
-		messages.append("The gunner at that gun was killed (crew %d)." % crew)
+		messages.append("A gunner was killed (crew %d)." % crew)
 	_recompute_power()
 	_repath_dirty = true
 	structures_changed = true
@@ -957,7 +957,7 @@ func _start_night() -> void:
 	for k: String in cooldowns:
 		cooldowns[k] = 0.0
 	_flares.clear()
-	messages.append(("BOSS NIGHT %d: about %d aliens, and a overlord." if night in BOSS_NIGHTS else "Night %d: about %d aliens.") % [night, to_spawn])
+	messages.append(("Night %d: %d aliens and the OVERLORD." if night in BOSS_NIGHTS else "Night %d: %d aliens.") % [night, to_spawn])
 
 
 func _end_night() -> void:
@@ -973,7 +973,7 @@ func _end_night() -> void:
 	survivors = 0
 	if night >= NIGHTS:
 		phase = "won"
-		messages.append("The rescue ship landed. You held all %d nights! Press N for a new game." % NIGHTS)
+		messages.append("The ship has landed! You held all %d nights." % NIGHTS)
 	else:
 		var pay := DAWN_SCRAP + 30 * night
 		scrap += pay
@@ -982,7 +982,7 @@ func _end_night() -> void:
 		_pick_spawn_points()
 		plan_wave()
 		_scatter_finds()
-		messages.append("Night cleared, +%d scrap at dawn. %d%% of what the horde saw got back to it (red on the map). Day %d: build, then Enter." % [pay, roundi(share * 100.0), night])
+		messages.append("Dawn: +%d scrap. %d%% of what they saw got back." % [pay, roundi(share * 100.0)])
 
 
 func _spawn_tick(delta: float) -> void:
@@ -1022,7 +1022,7 @@ func _spawn_tick(delta: float) -> void:
 			boss[w] = 1
 			courage[w] = 1.0
 			caution[w] = 0
-			messages.append("The OVERLORD has arrived! It rallies his aliens: kill it and the horde breaks.")
+			messages.append("The OVERLORD is here. Kill it to break them.")
 
 
 func _add_raider(at: Vector2) -> void:
@@ -1510,7 +1510,7 @@ func _roar(p: Vector2) -> void:
 	events.append(["roar", p])
 	_blasts.append({"p": p, "t": 0.0, "r": ROAR_RADIUS, "roar": true})
 	if roars == 1:
-		messages.append("The overlord ROARS: every alien near it stops running and charges. It roars again every %d seconds." % int(ROAR_EVERY))
+		messages.append("The overlord roars: the swarm charges!")
 
 
 func _break_dam(p: Vector2) -> void:
@@ -1611,7 +1611,7 @@ func _set_frozen(on: bool) -> void:
 		grid.set_terrain(c, TileGrid.Terrain.OPEN if on else TileGrid.Terrain.ROCK)
 	_terrain_changed()
 	if on:
-		messages.append("The river has frozen over: the swarm can cross anywhere tonight.")
+		messages.append("The river has frozen.")
 
 
 func _terrain_changed() -> void:
@@ -1714,7 +1714,7 @@ func _check_last_stand() -> void:
 			fury[i] = 1e6
 			courage[i] = 1.0
 	if n >= 5:
-		messages.append("The last %d are throwing themselves at you!" % n)
+		messages.append("The last %d charge!" % n)
 
 
 ## Seeing a building fall or the keeper drop emboldens everyone near.
@@ -1778,7 +1778,7 @@ func _kill(i: int, push_dir: Vector2 = Vector2.ZERO, blast: float = 1.0) -> void
 		for k: int in range(3):
 			_scare(pos[i], 10.0, true)
 		_blasts.append({"p": pos[i], "t": 0.0, "r": 3.0})
-		messages.append("The overlord is dead! The horde's nerve breaks. (+%d scrap)" % WARLORD_SCRAP)
+		messages.append("The overlord is dead! (+%d scrap)" % WARLORD_SCRAP)
 	var b := bucket_of[i]
 	_corpse(pos[i], push_dir, kind[i], blast)
 	_add_danger(pos[i], DANGER_PER_DEATH, 2)
@@ -1880,7 +1880,7 @@ func _type_actions(i: int, t: int, b: int) -> void:
 				var kind_hit: String = structures[best]["kind"]
 				_damage_structure(best, SNIPER_DAMAGE)
 				if kind_hit == "generator" and not structures.has(best):
-					messages.append("Spitters took out a generator! The lights are failing.")
+					messages.append("Spitters destroyed a generator!")
 				return
 	elif t == 3:
 		for dy: int in [-2, -1, 0, 1, 2]:
@@ -2007,7 +2007,7 @@ func _update_bands(delta: float) -> void:
 			lost_total += int(bd["lost"])
 		if best >= 0 and lost_total >= 40 and float(bands[best]["weight"]) >= 1.3 and not bool(bands[best].get("told", false)):
 			bands[best]["told"] = true
-			messages.append("The swarm is shifting %s, where it's losing fewest." % _side(spawn_points[best]))
+			messages.append("The swarm shifts %s." % _side(spawn_points[best]))
 
 
 func _charge(k: int) -> void:
@@ -2021,7 +2021,7 @@ func _charge(k: int) -> void:
 	bands[k]["wait"] = 0.0
 	if count >= 15:
 		events.append(["roar", Vector2(bands[k]["cell"])])
-		messages.append("A pack of %d is charging from the %s!" % [count, _side(spawn_points[k])])
+		messages.append("%d charging from the %s!" % [count, _side(spawn_points[k])])
 
 
 func _pick_band() -> int:
@@ -2110,7 +2110,7 @@ func _maybe_fury(at: Vector2, dead: int) -> void:
 			took += 1
 	if took >= 10:
 		events.append(["roar", at])
-		messages.append("%d aliens are pressing on through the slaughter!" % took)
+		messages.append("%d push through, furious!" % took)
 
 
 ## The keeper's shout: a burst of fear where you click (night, on a cooldown).
@@ -2143,13 +2143,13 @@ func _update_keeper(delta: float) -> void:
 		if keeper_down <= 0.0:
 			keeper_hp = keeper_max_hp()
 			keeper["pos"] = Vector2(beacon + Vector2i(0, 1))
-			messages.append("The keeper is back on their feet at the beacon.")
+			messages.append("The keeper is back up.")
 	elif keeper_hp <= 0.0:
 		keeper_down = KEEPER_DOWN
 		_cheer(keeper["pos"], 8.0)
 		_keeper_path.clear()
 		_corpse(keeper["pos"], Vector2.from_angle(_rng.randf() * TAU), 0, 0.3)
-		messages.append("The keeper is down! Back in %d s." % int(KEEPER_DOWN))
+		messages.append("Keeper down! Back in %d s." % int(KEEPER_DOWN))
 	else:
 		keeper_hp = minf(keeper_max_hp(), keeper_hp + 0.3 * delta)
 
@@ -2270,6 +2270,6 @@ func _night_frame(delta: float) -> void:
 	_splats = _splats.filter(func(f: Dictionary) -> bool: return float(f["t"]) > 0.0)
 	if beacon_hp <= 0:
 		phase = "lost"
-		messages.append("The beacon went dark on night %d. Press N for a new game." % night)
+		messages.append("The beacon went dark on night %d." % night)
 	elif to_spawn <= 0 and n == 0:
 		_end_night()

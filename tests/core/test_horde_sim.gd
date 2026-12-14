@@ -265,7 +265,7 @@ func test_the_swarm_remembers_a_catapult_and_marks_it() -> void:
 	sim.night = 2
 	sim.plan_wave()
 	assert_that(sim.marked).is_equal(Vector2i(40, 32))
-	assert_str(sim.wave_reason).contains("catapult to the west")
+	assert_str(sim.wave_reason).contains("catapult (west)")
 
 
 func _one_alien(at: Vector2) -> HordeSim:

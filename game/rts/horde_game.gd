@@ -41,6 +41,11 @@ var _fx: Node2D
 var _wx: Node2D   # weather, drawn over the darkness
 var _buildings: ImageTexture = BuildingAtlas.build()
 var _music: Node
+var _anims: Array[Dictionary] = []   # keeper abilities in flight: {kind, a, b, t, seed}
+const FLARE_FLIGHT := 0.35
+const CHARGE_TIME := 0.5
+const PLASMA := Color("#7ff6ff")
+const PLASMA_DEEP := Color("#2fb8ff")
 var _music_t := 0.0
 var _dark: Node2D
 var hud: GameHud
@@ -264,6 +269,7 @@ func _process(delta: float) -> void:
 		camera.offset = Vector2.ZERO
 	_update_darkness(delta)
 	_update_music(delta)
+	_update_anims(delta)
 	_upload()
 	_upload_corpses()
 	_fx.queue_redraw()
@@ -360,6 +366,12 @@ func _drain_sim() -> void:
 		if e[0] == "boom" and d < 25.0:
 			_shake = maxf(_shake, 3.5 * (1.0 - d / 25.0))
 	sim.events.clear()
+	for a: Dictionary in sim.ability_fx:
+		var anim := a.duplicate()
+		anim["t"] = 0.0
+		anim["seed"] = _rng.randi()
+		_anims.append(anim)
+	sim.ability_fx.clear()
 	if sim.phase != _last_phase:
 		var was := _last_phase
 		_last_phase = sim.phase
@@ -482,6 +494,110 @@ func alien_under_mouse() -> int:
 			best_d = dd
 			best = i
 	return best
+
+
+## Burning flares: a plasma beacon on the ground, a white-cyan core in a
+## slowly turning hexagon, a pulse ring and a thin beam of light upward.
+## Hidden while the flare that lit it is still in the air.
+func _draw_flares() -> void:
+	var tm := map.time
+	for f: Dictionary in sim._flares:
+		var fp: Vector2 = Vector2(f["p"]) * TILE + Vector2(8, 8)
+		var in_air := false
+		for a: Dictionary in _anims:
+			if a["kind"] == "flare" and float(a["t"]) < FLARE_FLIGHT and Vector2(a["b"]).is_equal_approx(Vector2(f["p"])):
+				in_air = true
+		if in_air:
+			continue
+		var fade := clampf(float(f["t"]), 0.0, 1.0)
+		var r := float(Sim.ABILITIES["flare"]["radius"]) * TILE
+		# The pulse: a ring sweeping out to the flare's reach every second.
+		var ph := fmod(tm * 1.2, 1.0)
+		_fx.draw_arc(fp, r * ph, 0.0, TAU, 48, Color(PLASMA, 0.35 * (1.0 - ph) * fade), 1.0)
+		_fx.draw_arc(fp, r, 0.0, TAU, 64, Color(PLASMA_DEEP, 0.18 * fade), 1.0)
+		# The beam.
+		_fx.draw_line(fp, fp - Vector2(0, 40), Color(PLASMA, 0.25 * fade), 2.0)
+		_fx.draw_line(fp, fp - Vector2(0, 26), Color(1, 1, 1, 0.35 * fade), 1.0)
+		# A turning hexagon round the core.
+		var hex := PackedVector2Array()
+		for k: int in range(7):
+			hex.append(fp + Vector2.from_angle(tm * 2.0 + k * TAU / 6.0) * 5.0)
+		_fx.draw_polyline(hex, Color(PLASMA, 0.9 * fade), 1.0)
+		var flick := 1.0 + 0.3 * sin(tm * 37.0)
+		_fx.draw_circle(fp, 2.6 * flick, Color(PLASMA, fade))
+		_fx.draw_circle(fp, 1.3, Color(1, 1, 1, fade))
+
+
+## The flare in flight (an arcing plasma bolt with a trail, then a burst of
+## rings and sparks where it lands) and the charge (blue afterimages, two
+## crackling arcs along the path and a shockwave at the end).
+func _draw_ability_anims() -> void:
+	var rng := RandomNumberGenerator.new()
+	for an: Dictionary in _anims:
+		var a: Vector2 = Vector2(an["a"]) * TILE + Vector2(8, 8)
+		var b: Vector2 = Vector2(an["b"]) * TILE + Vector2(8, 8)
+		var t: float = an["t"]
+		rng.seed = int(an["seed"]) + int(t * 30.0)   # crackle changes 30 times a second
+		if an["kind"] == "flare":
+			if t < FLARE_FLIGHT:
+				var u := t / FLARE_FLIGHT
+				var lift := a.distance_to(b) * 0.35 + 10.0
+				for k: int in range(8):
+					var uu := maxf(0.0, u - k * 0.035)
+					var q := a.lerp(b, uu) - Vector2(0, 4.0 * lift * uu * (1.0 - uu))
+					_fx.draw_circle(q, 2.2 - k * 0.22, Color(PLASMA, 1.0 - k * 0.12))
+				var head := a.lerp(b, u) - Vector2(0, 4.0 * lift * u * (1.0 - u))
+				_fx.draw_circle(head, 1.2, Color.WHITE)
+			else:
+				var u := clampf((t - FLARE_FLIGHT) / 0.5, 0.0, 1.0)
+				for k: int in range(3):
+					var rr := (6.0 + 30.0 * u) * (1.0 - k * 0.22)
+					var hex := PackedVector2Array()
+					for j: int in range(7):
+						hex.append(b + Vector2.from_angle(j * TAU / 6.0 + k * 0.3) * rr)
+					_fx.draw_polyline(hex, Color(PLASMA, (1.0 - u) * (0.9 - k * 0.25)), 1.0)
+				for j: int in range(12):
+					var dir := Vector2.from_angle(j * TAU / 12.0 + float(int(an["seed"]) % 7))
+					var p0 := b + dir * (4.0 + 24.0 * u)
+					_fx.draw_line(p0, p0 + dir * 4.0 * (1.0 - u), Color(1, 1, 1, 1.0 - u), 1.0)
+		else:
+			var u := clampf(t / CHARGE_TIME, 0.0, 1.0)
+			var fade := 1.0 - u
+			# Afterimages of the keeper along the dash.
+			for k: int in range(5):
+				var q := a.lerp(b, k / 4.0)
+				_fx.draw_circle(q + Vector2(0, 2), 3.5, Color(PLASMA_DEEP, 0.35 * fade * (0.4 + k * 0.15)))
+			# Two arcs of lightning along the path, re-jittered each tick.
+			var dir := (b - a).normalized()
+			var side := dir.orthogonal()
+			for arc: int in range(2):
+				var pts := PackedVector2Array()
+				var steps := maxi(3, int(a.distance_to(b) / 6.0))
+				for k: int in range(steps + 1):
+					var q := a.lerp(b, float(k) / steps)
+					var j := 0.0 if k == 0 or k == steps else rng.randf_range(-4.0, 4.0)
+					pts.append(q + side * j)
+				_fx.draw_polyline(pts, Color(PLASMA, fade * (0.9 if arc == 0 else 0.5)), 1.0 if arc == 0 else 2.0)
+			# Speed lines either side.
+			for k: int in range(4):
+				var off := side * (k - 1.5) * 4.0
+				var s0 := a.lerp(b, u * 0.6) + off
+				_fx.draw_line(s0, s0 + dir * 10.0, Color(1, 1, 1, 0.5 * fade), 1.0)
+			# The shockwave where it stops.
+			var rr := 4.0 + 26.0 * u
+			_fx.draw_arc(b, rr, 0.0, TAU, 32, Color(PLASMA, fade), 2.0)
+			_fx.draw_arc(b, rr * 0.7, 0.0, TAU, 32, Color(1, 1, 1, 0.6 * fade), 1.0)
+
+
+func _update_anims(delta: float) -> void:
+	var i := 0
+	while i < _anims.size():
+		_anims[i]["t"] = float(_anims[i]["t"]) + delta
+		var life := FLARE_FLIGHT + 0.5 if _anims[i]["kind"] == "flare" else CHARGE_TIME
+		if float(_anims[i]["t"]) > life:
+			_anims.remove_at(i)
+		else:
+			i += 1
 
 
 ## Rain streaks, snowflakes or fog banks over the part of the map in view.
@@ -675,17 +791,15 @@ func _draw_fx() -> void:
 				_fx.draw_rect(Rect2(wp - Vector2(13, 1), Vector2(26, 5)), INK)
 				_fx.draw_rect(Rect2(wp - Vector2(12, 0), Vector2(24.0 * sim.hp[i] / Sim.WARLORD_HP, 3)), Color("#d9643a"))
 				_fx.draw_arc(sim.pos[i] * TILE + Vector2(8, 8), Sim.WARLORD_RALLY * TILE, 0.0, TAU, 64, Color(0.85, 0.2, 0.15, 0.35), 1.0)
-	for f: Dictionary in sim._flares:
-		var fp: Vector2 = Vector2(f["p"]) * TILE + Vector2(8, 8)
-		_fx.draw_circle(fp, 3.0 + sin(map.time * 20.0), Color("#ffb347"))
-		_fx.draw_circle(fp, 1.5, Color.WHITE)
+	_draw_flares()
+	_draw_ability_anims()
 	# The keeper: a pawn in blue with a ring so you can always find them.
 	var kp: Vector2 = sim.keeper["pos"] * TILE + Vector2(8, 8)
 	if sim.keeper_down > 0.0:
 		kp = Vector2(-1000, -1000)
-	elif sim.keeper_hp < Sim.KEEPER_HP:
+	elif sim.keeper_hp < sim.keeper_max_hp():
 		_fx.draw_rect(Rect2(kp + Vector2(-8, -12), Vector2(16, 3)), INK)
-		_fx.draw_rect(Rect2(kp + Vector2(-7, -11), Vector2(14.0 * sim.keeper_hp / Sim.KEEPER_HP, 1)), Color("#5fd35f"))
+		_fx.draw_rect(Rect2(kp + Vector2(-7, -11), Vector2(14.0 * sim.keeper_hp / sim.keeper_max_hp(), 1)), Color("#5fd35f"))
 	_fx.draw_arc(kp + Vector2(0, 4), 7.0, 0.0, TAU, 24, Color("#3f74d8", 0.8), 1.0)
 	_fx.draw_circle(kp + Vector2(0, 6), 4.0, Color(0, 0, 0, 0.25))
 	_fx.draw_circle(kp + Vector2(0, 2), 4.6, INK)

@@ -310,3 +310,60 @@ func test_danger_and_light_lower_the_position_value() -> void:
 	sim.planner.add_danger(Vector2(8, 20), 5.0, 1)
 	sim._refresh_pv()
 	assert_float(sim.position_value(Vector2(8, 20))).is_less(quiet)
+
+
+func test_fog_shortens_gun_range_for_the_night_only() -> void:
+	var sim := _sim()
+	sim.scrap = 1000.0
+	sim._place("turret", Vector2i(44, 32))
+	var day_range: float = sim.turrets[0]["range"]
+	sim.weather = "fog"
+	sim._start_night()
+	assert_float(float(sim.turrets[0]["range"])).is_less(day_range)
+	sim.to_spawn = 0
+	sim.n = 0
+	sim._end_night()
+	assert_float(float(sim.turrets[0]["range"])).is_equal_approx(day_range, 0.001)
+
+
+func _river_sim() -> HordeSim:
+	# A river down x = 20 with a bridge at y = 10..11.
+	var sim := _sim()
+	var water: Array[Vector2i] = []
+	var bridge: Array[Vector2i] = []
+	for y: int in range(sim.grid.height):
+		var c := Vector2i(20, y)
+		if y == 10 or y == 11:
+			bridge.append(c)
+			sim.grid.set_terrain(c, TileGrid.Terrain.OPEN)
+		else:
+			water.append(c)
+			sim.grid.set_terrain(c, TileGrid.Terrain.ROCK)
+	sim.water = water
+	sim.bridges = sim._group_cells(bridge)
+	sim._terrain_changed()
+	return sim
+
+
+func test_blowing_a_bridge_closes_it_and_drowns_whoever_is_on_it() -> void:
+	var sim := _river_sim()
+	sim.scrap = 100.0
+	sim._start_night()
+	sim.to_spawn = 0
+	sim._spawn_acc = -1e9
+	sim._add_raider(Vector2(20, 10))
+	assert_bool(sim.blow_bridge(Vector2i(20, 11))).is_true()
+	assert_int(sim.n).is_equal(0)
+	assert_bool(sim.grid.is_passable(Vector2i(20, 10))).is_false()
+	assert_float(sim.scrap).is_equal(100.0 - HordeSim.BRIDGE_BLOW_COST)
+
+
+func test_snow_freezes_the_river_until_dawn() -> void:
+	var sim := _river_sim()
+	sim.weather = "snow"
+	sim._start_night()
+	assert_bool(sim.grid.is_passable(Vector2i(20, 30))).is_true()
+	sim.to_spawn = 0
+	sim.n = 0
+	sim._end_night()
+	assert_bool(sim.grid.is_passable(Vector2i(20, 30))).is_false()

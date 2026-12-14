@@ -15,6 +15,7 @@ const DT := 1.0 / 60.0
 const MAX_NIGHT_SECONDS := 600.0
 
 var _trace := false
+var _wx_was := ""
 var _last_d := PackedInt32Array()
 var _why := {}
 
@@ -37,7 +38,7 @@ func _campaign(bot: String, seed: int, nights: int) -> void:
 	var map := ColonyMap.new()
 	map.generate(HordeSim.MAP_W, HordeSim.MAP_H, 11)
 	var sim := HordeSim.new()
-	sim.setup(map.grid, map.beacon, 1000 + seed)
+	sim.setup(map.grid, map.beacon, 1000 + seed, map.water_cells, map.bridge_cells)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed
 	var start := Time.get_ticks_msec()
@@ -50,6 +51,7 @@ func _campaign(bot: String, seed: int, nights: int) -> void:
 		var r0 := sim.routs
 		sim._start_night()
 		var t := 0.0
+		_wx_was = sim.weather
 		var frame := 0
 		while sim.phase == "night" and t < MAX_NIGHT_SECONDS:
 			sim._night_frame(DT)
@@ -124,6 +126,7 @@ func _campaign(bot: String, seed: int, nights: int) -> void:
 			print("   still on the map: %d (fleeing %d, scouts %d, not moving %d), to spawn %d" % [sim.n, fl, sc, stuck, sim.to_spawn])
 		sim.messages.clear()
 		sim.deaths.clear()
+		print("   weather was %s" % _wx_was)
 		print("%-6s seed %d  night %d  %-5s beacon %3d  kills %5d  fled %4d  lost %3d/%3d  scrap %5d  %3ds" % [
 			bot, seed, night, sim.phase if sim.phase != "night" else "TIME", sim.beacon_hp, sim.kills - k0,
 			sim.routs - r0, built - sim.structures.size(), built, int(sim.scrap), int(t)])

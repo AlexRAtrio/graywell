@@ -48,12 +48,12 @@ func _init(p_game: Node, p_hud: CanvasLayer) -> void:
 
 func _ready() -> void:
 	_box = PanelContainer.new()
-	_box.add_theme_stylebox_override("panel", hud._box(Color("#171512"), GameHud.AMBER, 6))
+	_box.add_theme_stylebox_override("panel", hud._box(GameHud.BG, GameHud.AMBER, 6))
 	_box.custom_minimum_size = Vector2(BOX_W, 0)
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 3)
 	_box.add_child(v)
-	_title = hud._label("", GameHud.AMBER, 10)
+	_title = hud._header("")
 	v.add_child(_title)
 	_text = hud._label("", GameHud.TEXT, 9)
 	_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -124,7 +124,7 @@ func _process(_delta: float) -> void:
 		var q: Array = _queue.pop_front()
 		_open = q[0]
 		_anchor = q[1]
-		_title.text = TIPS[_open][0]
+		_title.text = String(TIPS[_open][0]).to_upper()
 		_text.text = TIPS[_open][1]
 		_box.visible = true
 		_box.reset_size()

@@ -30,7 +30,7 @@ func test_layout_fits_the_screen() -> void:
 	for b: Button in hud._tool_buttons.values():
 		assert_bool(screen.encloses(Rect2(b.global_position, b.size))).is_true()
 		assert_float(b.global_position.x + b.size.x).is_less(hud._start.global_position.x)
-	var top: Control = hud._top["beacon"].get_parent()
+	var top: Control = hud._top["beacon"].get_parent().get_parent().get_parent()
 	game.sim._start_night()
 	await await_idle_frame()
 	await await_idle_frame()

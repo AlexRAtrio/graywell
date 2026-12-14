@@ -550,10 +550,16 @@ func load_state(d: Dictionary) -> void:
 		mines[c] = true
 	crew = int(d["crew"])
 	crew_names.assign(d.get("crew_names", []))
-	var saved_manned: Dictionary = d["manned"]
-	for c: Vector2i in saved_manned:
-		if structures.has(c):
-			manned[c] = String(saved_manned[c])
+	# Older saves listed manned cells only; newer ones map cell -> name.
+	var saved_manned: Variant = d["manned"]
+	if saved_manned is Dictionary:
+		for c: Vector2i in saved_manned:
+			if structures.has(c):
+				manned[c] = String(saved_manned[c])
+	else:
+		for c: Vector2i in saved_manned:
+			if structures.has(c):
+				manned[c] = _free_crew()
 	caches.assign(d["caches"])
 	stranded.assign(d["stranded"])
 	noise = int(d["noise"])

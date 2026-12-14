@@ -546,6 +546,19 @@ func buy_upgrade(what: String) -> bool:
 	return true
 
 
+## The gun (pit or MG) at a cell, or {}.
+func turret_at(c: Vector2i) -> Dictionary:
+	for s: Dictionary in turrets:
+		if s["cell"] == c:
+			return s
+	return {}
+
+
+## Boulders per second, with the reload upgrade.
+func catapult_rate() -> float:
+	return float(BUILD["catapult"]["rate"]) * (1.0 + 0.3 * upgrades["catapult"])
+
+
 func upgrade_cost(what: String) -> int:
 	var lvl: int = upgrades[what]
 	var spec: Dictionary = UPGRADES[what]
@@ -1569,6 +1582,7 @@ func _shoot(s: Dictionary, delta: float, color: Color) -> void:
 		var g := THREAT_GUESS * wx("guess")
 		var guess := Vector2(s["pos"]) + Vector2(_rng.randf_range(-g, g), _rng.randf_range(-g, g))
 		planner.add_threat_area(guess, r * 0.8, THREAT_PER_KILL)
+		s["kills"] = int(s.get("kills", 0)) + 1
 		_kill(i, push_dir)
 	else:
 		# A hit that doesn't kill still staggers them back.

@@ -465,20 +465,38 @@ func _build_day(root: Control) -> void:
 	_day_reason.autowrap_mode = TextServer.AUTOWRAP_WORD
 	_day_reason.custom_minimum_size = Vector2(160, 0)
 	box.add_child(_day_reason)
-	box.add_child(_label("UPGRADES", AMBER))
-	for k: String in HordeSim.UPGRADES:
+	for section: Array in [["UPGRADES: DEFENCES", false], ["UPGRADES: KEEPER AND CREW", true]]:
+		box.add_child(_label(section[0], AMBER, 9))
+		var grid := GridContainer.new()
+		grid.columns = 2
+		grid.add_theme_constant_override("h_separation", 2)
+		grid.add_theme_constant_override("v_separation", 2)
+		box.add_child(grid)
+		for k: String in HordeSim.UPGRADES:
+			if bool(HordeSim.UPGRADES[k].get("keeper", false)) == section[1]:
+				grid.add_child(_upgrade_button(k))
+	root.add_child(_day)
+
+
+const UPGRADE_SHORT := {"range": "Range", "rate": "Fire rate", "walls": "Walls", "catapult": "Catapult",
+	"k_gun": "Rifle", "k_speed": "Boots", "k_armour": "Armour", "k_morale": "Morale"}
+
+
+func _upgrade_button(k: String) -> Button:
 		var b := Button.new()
 		b.focus_mode = Control.FOCUS_NONE
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.add_theme_font_size_override("font_size", 9)
+		b.custom_minimum_size = Vector2(80, 0)
+		b.clip_text = true
+		b.tooltip_text = HordeSim.UPGRADES[k]["label"]
+		b.add_theme_font_size_override("font_size", 8)
 		b.pressed.connect(func() -> void:
 			if game.sim.buy_upgrade(k):
 				say("Bought: %s." % HordeSim.UPGRADES[k]["label"])
 				game._sfx.play("place")
 			refresh())
-		box.add_child(b)
 		_upgrade_buttons[k] = b
-	root.add_child(_day)
+		return b
 
 
 func _pawn_icon(kind: int) -> TextureRect:
@@ -524,7 +542,7 @@ func _refresh_day() -> void:
 		var b: Button = _upgrade_buttons[k]
 		var lvl: int = sim.upgrades[k]
 		var pips := "■".repeat(lvl) + "□".repeat(int(HordeSim.UPGRADES[k]["max"]) - lvl)
-		b.text = "%s  %s   %s" % [pips, HordeSim.UPGRADES[k]["label"], "max" if cost < 0 else str(cost)]
+		b.text = "%s %s %s" % [pips, UPGRADE_SHORT.get(k, k), "max" if cost < 0 else str(cost)]
 		b.disabled = cost < 0 or sim.scrap < cost
 
 
@@ -776,7 +794,7 @@ func tick(delta: float) -> void:
 	if night:
 		_top["aliens"].text = "%d" % sim.n + ("  +%d" % sim.to_spawn if sim.to_spawn > 0 else "")
 		_top["kills"].text = str(sim.kills)
-		_keeper_bar.max_value = HordeSim.KEEPER_HP
+		_keeper_bar.max_value = sim.keeper_max_hp()
 		_keeper_bar.value = maxf(0.0, sim.keeper_hp) if sim.keeper_down <= 0.0 else 0.0
 		_top["keeper"].text = "down %ds" % ceili(sim.keeper_down) if sim.keeper_down > 0.0 else ""
 		for spec: Array in ABILITIES:

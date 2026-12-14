@@ -447,3 +447,17 @@ func test_guns_miss_in_the_dark_but_not_in_the_light() -> void:
 		hits.append(got)
 	assert_int(hits[0]).is_less(180)
 	assert_int(hits[1]).is_equal(200)
+
+
+func test_keeper_upgrades() -> void:
+	var sim := _sim()
+	sim.scrap = 5000.0
+	var hp0 := sim.keeper_max_hp()
+	var range0 := float(sim.keeper["range"])
+	assert_bool(sim.buy_upgrade("k_armour")).is_true()
+	assert_bool(sim.buy_upgrade("k_gun")).is_true()
+	assert_bool(sim.buy_upgrade("k_morale")).is_true()
+	assert_float(sim.keeper_max_hp()).is_greater(hp0)
+	assert_float(sim.keeper_hp).is_equal_approx(sim.keeper_max_hp(), 0.01)
+	assert_float(float(sim.keeper["range"])).is_greater(range0)
+	assert_float(sim.gunner_rate()).is_greater(HordeSim.GUNNER_RATE)

@@ -117,6 +117,10 @@ const UPGRADES := {
 	"rate": {"label": "Gun fire rate +25%", "cost": [80, 130, 190], "max": 3},
 	"walls": {"label": "Wall HP +50%", "cost": [40, 70, 110], "max": 3},
 	"catapult": {"label": "Catapult reload +30%", "cost": [70, 120, 180], "max": 3},
+	"k_gun": {"label": "Keeper rifle: faster, further", "cost": [50, 90, 140], "max": 3, "keeper": true},
+	"k_speed": {"label": "Keeper boots +20% speed", "cost": [40, 70, 110], "max": 3, "keeper": true},
+	"k_armour": {"label": "Keeper armour +50% health", "cost": [50, 90, 140], "max": 3, "keeper": true},
+	"k_morale": {"label": "Crew morale: gunners and repairs faster", "cost": [60, 100, 150], "max": 3, "keeper": true},
 }
 # The adaptive horde: each night's makeup answers what it knows of your
 # defences. How much it adapts grows with what last night's survivors told it.
@@ -345,7 +349,7 @@ var _rng := RandomNumberGenerator.new()
 var _keeper_path: Array[Vector2i] = []
 
 var beacon := Vector2i.ZERO
-var upgrades := {"range": 0, "rate": 0, "walls": 0, "catapult": 0}
+var upgrades := {"range": 0, "rate": 0, "walls": 0, "catapult": 0, "k_gun": 0, "k_speed": 0, "k_armour": 0, "k_morale": 0}
 ## Tonight's type mix (sums to 1) and why the horde chose it.
 var wave_weights: Array[float] = []
 var wave_reason := ""
@@ -423,7 +427,9 @@ func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int, p_water: Array[Vecto
 	for off: Vector2i in [Vector2i(-3, 0), Vector2i(3, 0)]:
 		_place("turret", beacon + off, true)
 	keeper = {"pos": Vector2(beacon + Vector2i(0, 2)), "range": 8.0, "rate": 4.0, "cooldown": 0.0, "target": -1, "best": 1e9}
-	keeper_hp = KEEPER_HP
+	for k: String in upgrades:
+		upgrades[k] = 0
+	keeper_hp = keeper_max_hp()
 	keeper_down = 0.0
 	_keeper_path.clear()
 	phase = "day"
@@ -549,7 +555,7 @@ func _crew_repair(delta: float) -> void:
 			worst = c
 	if worst.x >= 0:
 		var st: Dictionary = structures[worst]
-		st["hp"] = minf(float(st["max_hp"]), float(st["hp"]) + REPAIR_RATE * free * delta)
+		st["hp"] = minf(float(st["max_hp"]), float(st["hp"]) + REPAIR_RATE * (1.0 + 0.4 * upgrades["k_morale"]) * free * delta)
 
 
 ## Buys the next level of an upgrade by day. Returns false if it can't.
@@ -562,6 +568,9 @@ func buy_upgrade(what: String) -> bool:
 	upgrades[what] = lvl + 1
 	for st: Dictionary in turrets:
 		_apply_gun_upgrades(st)
+	_apply_keeper_upgrades()
+	if what == "k_armour":
+		keeper_hp += KEEPER_HP * 0.5
 	if what == "walls":
 		for c: Vector2i in structures:
 			var w: Dictionary = structures[c]
@@ -584,6 +593,23 @@ func turret_at(c: Vector2i) -> Dictionary:
 ## Boulders per second, with the reload upgrade.
 func catapult_rate() -> float:
 	return float(BUILD["catapult"]["rate"]) * (1.0 + 0.3 * upgrades["catapult"])
+
+
+func keeper_max_hp() -> float:
+	return KEEPER_HP * (1.0 + 0.5 * upgrades["k_armour"])
+
+
+func keeper_range() -> float:
+	return (8.0 + upgrades["k_gun"]) * (wx("range") if phase == "night" else 1.0)
+
+
+func gunner_rate() -> float:
+	return GUNNER_RATE * (1.0 + 0.15 * upgrades["k_morale"])
+
+
+func _apply_keeper_upgrades() -> void:
+	keeper["range"] = keeper_range()
+	keeper["rate"] = 4.0 * (1.0 + 0.3 * upgrades["k_gun"])
 
 
 func upgrade_cost(what: String) -> int:
@@ -939,7 +965,7 @@ func _end_night() -> void:
 	if keeper_down > 0.0:
 		keeper["pos"] = Vector2(beacon + Vector2i(0, 1))
 	keeper_down = 0.0
-	keeper_hp = KEEPER_HP
+	keeper_hp = keeper_max_hp()
 	var share := clampf(survivors / INTEL_FULL, 0.0, 1.0)
 	_intel_share = share
 	planner.remember(share)
@@ -1558,7 +1584,7 @@ func _begin_weather() -> void:
 	_wx_speed = wx("speed")
 	for st: Dictionary in turrets:
 		_apply_gun_upgrades(st)
-	keeper["range"] = 8.0 * wx("range")
+	_apply_keeper_upgrades()
 	if weather == "snow" and not water.is_empty():
 		_set_frozen(true)
 	_refresh_pv()
@@ -1569,7 +1595,7 @@ func _end_weather() -> void:
 	phase = "dawn"   # so the guns get their clear-weather range back
 	for st: Dictionary in turrets:
 		_apply_gun_upgrades(st)
-	keeper["range"] = 8.0
+	_apply_keeper_upgrades()
 	_wx_speed = 1.0
 
 
@@ -2115,7 +2141,7 @@ func _update_keeper(delta: float) -> void:
 	if keeper_down > 0.0:
 		keeper_down -= delta
 		if keeper_down <= 0.0:
-			keeper_hp = KEEPER_HP
+			keeper_hp = keeper_max_hp()
 			keeper["pos"] = Vector2(beacon + Vector2i(0, 1))
 			messages.append("The keeper is back on their feet at the beacon.")
 	elif keeper_hp <= 0.0:
@@ -2125,7 +2151,7 @@ func _update_keeper(delta: float) -> void:
 		_corpse(keeper["pos"], Vector2.from_angle(_rng.randf() * TAU), 0, 0.3)
 		messages.append("The keeper is down! Back in %d s." % int(KEEPER_DOWN))
 	else:
-		keeper_hp = minf(KEEPER_HP, keeper_hp + 0.3 * delta)
+		keeper_hp = minf(keeper_max_hp(), keeper_hp + 0.3 * delta)
 
 
 ## Night left-click: use the selected ability at the cursor.
@@ -2187,7 +2213,7 @@ func _move_keeper(delta: float) -> void:
 		return
 	var target := Vector2(_keeper_path[0])
 	var p: Vector2 = keeper["pos"]
-	var step := 3.0 * delta * (wx("keeper") if phase == "night" else 1.0)
+	var step: float = 3.0 * (1.0 + 0.2 * upgrades["k_speed"]) * delta * (wx("keeper") if phase == "night" else 1.0)
 	if p.distance_to(target) <= step:
 		keeper["pos"] = target
 		_keeper_path.pop_front()
@@ -2223,7 +2249,7 @@ func _night_frame(delta: float) -> void:
 			_replan_next = (_replan_next + 1) % flows.size()
 	for s: Dictionary in turrets:
 		if is_powered(s["cell"]):
-			_shoot(s, delta * (GUNNER_RATE if manned.has(s["cell"]) else 1.0), Color("#ffe27a"))
+			_shoot(s, delta * (gunner_rate() if manned.has(s["cell"]) else 1.0), Color("#ffe27a"))
 	_crew_repair(delta)
 	_update_bands(delta)
 	_check_last_stand()

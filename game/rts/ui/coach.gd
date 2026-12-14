@@ -5,7 +5,6 @@ extends Control
 ## one at a time, in the order they come up. While one is open the night is
 ## paused. "Got it" closes it; "No more tips" turns them all off.
 
-const SAVE := "user://settings.cfg"
 const BOX_W := 190.0
 
 ## id -> [title, text]. Kept short: the manual has the long version.
@@ -173,7 +172,7 @@ func _draw() -> void:
 
 func _load() -> void:
 	var cf := ConfigFile.new()
-	if cf.load(SAVE) == OK:
+	if cf.load(Profile.path(Profile.SETTINGS)) == OK:
 		enabled = bool(cf.get_value("tips", "enabled", true))
 		for id: String in cf.get_value("tips", "seen", []):
 			_seen[id] = true
@@ -181,7 +180,7 @@ func _load() -> void:
 
 func _save() -> void:
 	var cf := ConfigFile.new()
-	cf.load(SAVE)
+	cf.load(Profile.path(Profile.SETTINGS))
 	cf.set_value("tips", "enabled", enabled)
 	cf.set_value("tips", "seen", _seen.keys())
-	cf.save(SAVE)
+	cf.save(Profile.path(Profile.SETTINGS))

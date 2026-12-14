@@ -68,6 +68,8 @@ var _sfx: Node
 var _shake := 0.0
 var sim: HordeSim
 var _last_phase := ""
+var _sim_seed := 0
+var _recorded := false
 
 
 func _ready() -> void:
@@ -84,6 +86,7 @@ func _ready() -> void:
 	camera = Camera2D.new()
 	add_child(camera)
 	camera.make_current()
+	Profile.apply_audio()
 	_sfx = SfxScript.new()
 	add_child(_sfx)
 	_music = MusicScript.new()
@@ -93,7 +96,8 @@ func _ready() -> void:
 	hud.show_title()
 
 
-func _new_game() -> void:
+## A fresh run on the current map; `seed` replays a saved one.
+func _new_game(seed: int = -1) -> void:
 	if map != null:
 		map.queue_free()
 		remove_child(_fx)
@@ -103,7 +107,13 @@ func _new_game() -> void:
 	move_child(map, 0)
 	map.call(MAPS[map_index]["gen"], Sim.MAP_W, Sim.MAP_H, int(MAPS[map_index]["seed"]))
 	sim = Sim.new()
-	sim.setup(map.grid, map.beacon, _rng.randi(), map.water_cells, map.bridge_cells)
+	_sim_seed = seed if seed >= 0 else _rng.randi()
+	sim.setup(map.grid, map.beacon, _sim_seed, map.water_cells, map.bridge_cells)
+	_speed = int(Profile.setting("speed"))
+	_paused = false
+	_recorded = false
+	_anims.clear()
+	_shake = 0.0
 	map.structures = sim.structures
 	if c_t.size() == CORPSE_MAX:
 		c_t.fill(-1.0)
@@ -256,7 +266,7 @@ func _upload_corpses() -> void:
 func _process(delta: float) -> void:
 	_pan_with_keys(delta)
 	map.time += delta
-	if sim.phase == "night" and not _paused and not hud.help.visible and not hud.overlay.visible and not hud.title_screen.visible and not hud.coach.is_open():
+	if sim.phase == "night" and not _paused and not hud.blocking():
 		for _r: int in range(_speed):
 			sim._night_frame(delta)
 			_update_corpses(delta)
@@ -363,7 +373,7 @@ func _drain_sim() -> void:
 	for e: Array in sim.events:
 		var d := cam_tile.distance_to(e[1])
 		_sfx.play(e[0], d)
-		if e[0] == "boom" and d < 25.0:
+		if e[0] == "boom" and d < 25.0 and bool(Profile.setting("shake")):
 			_shake = maxf(_shake, 3.5 * (1.0 - d / 25.0))
 	sim.events.clear()
 	for a: Dictionary in sim.ability_fx:
@@ -379,11 +389,83 @@ func _drain_sim() -> void:
 			_sfx.play("horn")
 		elif was == "night" and sim.phase == "day":
 			_sfx.play("dawn")
+			save_game(Profile.AUTO)
 		if sim.phase == "won" or sim.phase == "lost":
-			_show_overlay(("[font_size=20][b]THE SHIP HAS LANDED[/b][/font_size]\n\nYou held the beacon for all %d nights." % Sim.NIGHTS) if sim.phase == "won"
-				else ("[font_size=20][b]THE BEACON WENT DARK[/b][/font_size]\n\nThe horde broke through on night %d." % sim.night))
-			hud.overlay_text.text += "\n\nAliens killed: %d\nAliens who fled: %d\n\n[color=#ffd23a]Click for a new game[/color]" % [sim.kills, sim.routs]
+			_end_of_run()
 		_refresh_ui()
+
+
+## The run is over (or the ship has landed): record it and say how it went.
+func _end_of_run() -> void:
+	var won := sim.phase == "won"
+	var name: String = MAPS[map_index]["name"]
+	var prev := Profile.best(name)
+	if not _recorded:
+		Profile.record_run({"map": name, "nights": sim.nights_held(), "kills": sim.kills,
+			"score": sim.score(), "won": won or sim.endless, "endless": sim.endless,
+			"date": Time.get_date_string_from_system()})
+		_recorded = not won   # a landing can still go on to an endless run
+	var title := "THE SHIP HAS LANDED" if won else "THE BEACON WENT DARK"
+	var line := ("You held the beacon for all %d nights." % Sim.NIGHTS) if won else (
+		"Endless: you held %d nights." % sim.nights_held() if sim.endless else "The horde broke through on night %d." % sim.night)
+	var text := "[font_size=20][b]%s[/b][/font_size]\n\n%s\n\nKilled %d  ·  Fled %d\n[color=#ffb63a]Score %d[/color]" % [title, line, sim.kills, sim.routs, sim.score()]
+	if not prev.is_empty() and sim.score() > int(prev["score"]):
+		text += "  [color=#7ff6ff]new best![/color]"
+	var buttons: Array = []
+	if won:
+		buttons.append(["Keep going (endless)", func() -> void:
+			sim.go_endless()
+			_last_phase = sim.phase
+			save_game(Profile.AUTO)
+			_refresh_ui()])
+	elif Profile.has_save(Profile.AUTO) and int(Profile.read_save(Profile.AUTO)["sim"]["night"]) == sim.night:
+		buttons.append(["Retry from dawn", func() -> void: load_game(Profile.AUTO)])
+	buttons.append(["Title screen", quit_to_title])
+	hud.show_overlay(text, buttons)
+
+
+# --- Saving and the menu -------------------------------------------------------------
+
+## Saves the day to `file` (Profile.SAVE or Profile.AUTO). Days only.
+func save_game(file: String) -> bool:
+	if sim.phase != "day":
+		return false
+	return Profile.write_save(file, {"map": map_index, "seed": _sim_seed, "sim": sim.save_state(),
+		"unix": int(Time.get_unix_time_from_system()), "date": Time.get_datetime_string_from_system(false, true)})
+
+
+## Picks up a saved day: rebuilds its map from the seed, then lays the save over it.
+func load_game(file: String) -> bool:
+	var d := Profile.read_save(file)
+	if d.is_empty() or int(d["map"]) >= MAPS.size():
+		return false
+	map_index = int(d["map"])
+	_new_game(int(d["seed"]))
+	sim.load_state(d["sim"])
+	sim.messages.clear()
+	map.structures = sim.structures
+	map.blown = sim.blown
+	map.queue_redraw()
+	_last_phase = sim.phase
+	hud.title_screen.visible = false
+	hud.overlay.visible = false
+	hud.menu.visible = false
+	_say("Loaded: day %d%s." % [sim.night, ", endless" if sim.endless else ""])
+	_refresh_ui()
+	return true
+
+
+## A new run on the same map, straight in.
+func restart() -> void:
+	_new_game()
+	hud.menu.visible = false
+	hud.overlay.visible = false
+
+
+func quit_to_title() -> void:
+	_new_game()
+	hud.menu.visible = false
+	hud.show_title()
 
 
 ## Fades the dark in at night and out at dawn, and lists this frame's lights:
@@ -810,7 +892,7 @@ func _draw_fx() -> void:
 		_fx.draw_line(f["a"] * TILE + Vector2(8, 6), f["b"] * TILE + Vector2(8, 6), f["color"], 1.0)
 	if sim.phase == "day":
 		# Where tonight's horde comes from, and how many.
-		var per_point := Sim.WAVE_SIZE[sim.night - 1] / sim.spawn_points.size()
+		var per_point := Sim.wave_size(sim.night) / sim.spawn_points.size()
 		for sp: Vector2i in sim.spawn_points:
 			# The route the bulk of the horde will take from here (grunts' field).
 			var cell := sp
@@ -955,6 +1037,11 @@ func _cell_under_mouse() -> Vector2i:
 func _unhandled_input(event: InputEvent) -> void:
 	if hud.title_screen.visible:
 		return
+	if hud.menu.visible:
+		var k := event as InputEventKey
+		if k != null and k.pressed and not k.echo and k.keycode == KEY_ESCAPE:
+			hud.toggle_menu()
+		return
 	var motion := event as InputEventMouseMotion
 	if motion != null:
 		_hover = _cell_under_mouse()
@@ -1032,8 +1119,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			if sim.bridge_at(_hover) >= 0:
 				if not sim.blow_bridge(_hover):
 					_say("Needs %d scrap." % Sim.BRIDGE_BLOW_COST)
-		KEY_N:
-			_new_game()
+		KEY_ESCAPE:
+			hud.toggle_menu()
 		KEY_H, KEY_F1:
 			hud.toggle_help()
 		KEY_L:

@@ -27,6 +27,11 @@ const WARLORD_DPS := 15.0
 const WAVE_SECONDS := 40.0     # how long a night's spawning lasts
 const SPAWN_POINTS: Array[int] = [2, 2, 3, 3, 3, 4, 4, 4]
 const CAPACITY := 10000
+# Endless mode, past night 8: each night brings ENDLESS_GROWTH more, and an
+# overlord comes every other night.
+const ENDLESS_GROWTH := 900
+const ENDLESS_MAX := 16000
+const SCORE_PER_NIGHT := 500
 const SIM_HZ := 10.0
 const SLICES := 6
 const SPEED := 1.4
@@ -299,6 +304,7 @@ var warlord_at := Vector2(-999, -999)   # where the warlord is (off-map: none)
 var _roar_t := 0.0
 var roars := 0
 var misses := 0
+var endless := false               # keep going after the ship lands
 var ability_fx: Array[Dictionary] = []  # {kind, a, b}: drained by the game to animate
 var _warlord_sent := false        # per raider: caution score + 5 (0..10)
 var _replan_next := 0
@@ -455,6 +461,114 @@ func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int, p_water: Array[Vecto
 
 
 ## Dawn: new caches and stranded survivors on open ground away from the beacon.
+## How many come on night `nt`, past the eighth in endless mode too.
+static func wave_size(nt: int) -> int:
+	if nt <= NIGHTS:
+		return WAVE_SIZE[nt - 1]
+	return mini(ENDLESS_MAX, WAVE_SIZE[NIGHTS - 1] + ENDLESS_GROWTH * (nt - NIGHTS))
+
+
+static func is_boss_night(nt: int) -> bool:
+	return nt in BOSS_NIGHTS or (nt > NIGHTS and nt % 2 == 0)
+
+
+## Nights fully held (the one under way doesn't count).
+func nights_held() -> int:
+	return night if phase == "won" else night - 1
+
+
+## A run's score: every kill, plus a bonus for each night held.
+func score() -> int:
+	return kills + SCORE_PER_NIGHT * nights_held()
+
+
+## Goes on past the landing: the ship waits, and the nights keep coming.
+func go_endless() -> void:
+	if phase != "won":
+		return
+	endless = true
+	var pay := DAWN_SCRAP + 30 * night
+	scrap += pay
+	night += 1
+	phase = "day"
+	_pick_spawn_points()
+	plan_wave()
+	_scatter_finds()
+	messages.append("Endless: the ship waits. +%d scrap." % pay)
+
+
+# --- Saving --------------------------------------------------------------------
+
+## Everything a day needs to pick up where it was: the map is rebuilt from
+## its seed, then this is laid over it by load_state. Days only.
+func save_state() -> Dictionary:
+	var sts: Array = []
+	for c: Vector2i in structures:
+		sts.append([c, String(structures[c]["kind"]), float(structures[c]["hp"])])
+	return {
+		"version": 1, "night": night, "scrap": scrap, "beacon_hp": beacon_hp,
+		"kills": kills, "routs": routs, "endless": endless,
+		"upgrades": upgrades.duplicate(), "structures": sts,
+		"mines": mines.keys(), "manned": manned.keys(), "crew": crew,
+		"caches": caches.duplicate(true), "stranded": stranded.duplicate(), "noise": noise,
+		"blown": blown.keys(), "keeper_pos": Vector2(keeper["pos"]),
+		"keeper_hp": keeper_hp, "weather": weather,
+		"wave_weights": wave_weights.duplicate(), "wave_reason": wave_reason,
+		"intel": _intel_share, "spawn_points": spawn_points.duplicate(),
+		"temper": _temper.duplicate(), "rng": _rng.state,
+		"known": planner.known, "witnessed": planner.witnessed,
+	}
+
+
+## Lays a saved day over a fresh setup() of the same map.
+func load_state(d: Dictionary) -> void:
+	manned.clear()
+	crew = 0
+	for c: Vector2i in structures.keys():
+		_remove_structure_only(c)
+	for k: String in upgrades:
+		upgrades[k] = int(d["upgrades"].get(k, 0))
+	night = int(d["night"])
+	scrap = float(d["scrap"])
+	beacon_hp = int(d["beacon_hp"])
+	kills = int(d["kills"])
+	routs = int(d["routs"])
+	endless = bool(d["endless"])
+	for e: Array in d["structures"]:
+		_place(e[1], e[0], true)
+		if structures.has(e[0]):
+			structures[e[0]]["hp"] = minf(float(e[2]), float(structures[e[0]]["max_hp"]))
+	mines.clear()
+	for c: Vector2i in d["mines"]:
+		mines[c] = true
+	for c: Vector2i in d["manned"]:
+		if structures.has(c):
+			manned[c] = true
+	crew = int(d["crew"])
+	caches.assign(d["caches"])
+	stranded.assign(d["stranded"])
+	noise = int(d["noise"])
+	for c: Vector2i in d["blown"]:
+		blown[c] = true
+		grid.set_terrain(c, TileGrid.Terrain.ROCK)
+	keeper["pos"] = Vector2(d["keeper_pos"])
+	_apply_keeper_upgrades()
+	keeper_hp = float(d["keeper_hp"])
+	weather = String(d["weather"])
+	wave_weights.assign(d["wave_weights"])
+	wave_reason = String(d["wave_reason"])
+	_intel_share = float(d["intel"])
+	spawn_points.assign(d["spawn_points"])
+	_temper.assign(d["temper"])
+	_rng.state = int(d["rng"])
+	phase = "day"
+	_terrain_changed()
+	planner.known = PackedFloat32Array(d["known"])
+	planner.witnessed = PackedFloat32Array(d["witnessed"])
+	_recompute_power()
+	structures_changed = true
+
+
 func _scatter_finds() -> void:
 	caches.clear()
 	stranded.clear()
@@ -481,7 +595,7 @@ func _check_pickups() -> void:
 			scrap += int(cache["scrap"])
 			noise += 1
 			events.append(["crash", kp])
-			messages.append("+%d scrap (+%d aliens tonight)." % [int(cache["scrap"]), roundi(WAVE_SIZE[night - 1] * NOISE_PER_CACHE)])
+			messages.append("+%d scrap (+%d aliens tonight)." % [int(cache["scrap"]), roundi(wave_size(night) * NOISE_PER_CACHE)])
 	for c: Vector2i in stranded.duplicate():
 		if kp.distance_to(Vector2(c)) < 1.5:
 			stranded.erase(c)
@@ -700,7 +814,7 @@ func plan_wave() -> void:
 func wave_counts() -> Array[int]:
 	var out: Array[int] = []
 	for w: float in wave_weights:
-		out.append(roundi(w * WAVE_SIZE[night - 1]))
+		out.append(roundi(w * wave_size(night)))
 	return out
 
 
@@ -923,7 +1037,7 @@ func _damage_structure(c: Vector2i, amount: float) -> void:
 ## Picks tonight's spawn points: edge cells spread around the map.
 func _pick_spawn_points() -> void:
 	spawn_points.clear()
-	var want: int = SPAWN_POINTS[night - 1]
+	var want: int = SPAWN_POINTS[mini(night, NIGHTS) - 1] + (1 if night > NIGHTS else 0)
 	var tries := 0
 	while spawn_points.size() < want and tries < 500:
 		tries += 1
@@ -951,14 +1065,14 @@ func _start_night() -> void:
 	_seen.clear()
 	warlord_at = Vector2(-999, -999)
 	planner.clear_danger()
-	to_spawn = roundi(WAVE_SIZE[night - 1] * (1.0 + NOISE_PER_CACHE * noise))
+	to_spawn = roundi(wave_size(night) * (1.0 + NOISE_PER_CACHE * noise))
 	_setup_bands()
 	_spawn_acc = 0.0
 	scare_cooldown = 0.0
 	for k: String in cooldowns:
 		cooldowns[k] = 0.0
 	_flares.clear()
-	messages.append(("Night %d: %d aliens and the OVERLORD." if night in BOSS_NIGHTS else "Night %d: %d aliens.") % [night, to_spawn])
+	messages.append(("Night %d: %d aliens and the OVERLORD." if is_boss_night(night) else "Night %d: %d aliens.") % [night, to_spawn])
 
 
 func _end_night() -> void:
@@ -972,7 +1086,7 @@ func _end_night() -> void:
 	planner.remember(share)
 	planner.clear_danger()
 	survivors = 0
-	if night >= NIGHTS:
+	if night == NIGHTS and not endless:
 		phase = "won"
 		messages.append("The ship has landed! You held all %d nights." % NIGHTS)
 	else:
@@ -1002,7 +1116,7 @@ func _spawn_tick(delta: float) -> void:
 			scout[n - 1] = 1
 			caution[n - 1] = 10
 			nerve[n - 1] = 0.5
-	_spawn_acc += float(WAVE_SIZE[night - 1]) / WAVE_SECONDS * delta
+	_spawn_acc += float(wave_size(night)) / WAVE_SECONDS * delta
 	while _spawn_acc >= 1.0 and to_spawn > 0 and n < CAPACITY:
 		_spawn_acc -= 1.0
 		to_spawn -= 1
@@ -1013,7 +1127,7 @@ func _spawn_tick(delta: float) -> void:
 		if not _open(at):
 			at = Vector2(sp)
 		_add_raider(at)
-		if night in BOSS_NIGHTS and not _warlord_sent and to_spawn < WAVE_SIZE[night - 1] / 2 and n < CAPACITY:
+		if is_boss_night(night) and not _warlord_sent and to_spawn < wave_size(night) / 2 and n < CAPACITY:
 			_warlord_sent = true
 			_roar_t = 4.0
 			_add_raider(at)
@@ -1032,7 +1146,7 @@ func _add_raider(at: Vector2) -> void:
 	var roll := _rng.randf()
 	var t := 0
 	var acc := 0.0
-	if night in BOSS_NIGHTS and roll < 0.12:
+	if is_boss_night(night) and roll < 0.12:
 		roll = 2.0   # the warlord's escort: extra brutes
 		t = 1
 	for j: int in range(wave_weights.size()):
@@ -1704,7 +1818,7 @@ func rebuild_bridge(c: Vector2i) -> bool:
 func _check_last_stand() -> void:
 	if _last_stand or to_spawn > 0 or _night_time - _last_spawn < LAST_STAND_AFTER:
 		return
-	var few := n <= maxi(LAST_STAND_MIN, roundi(WAVE_SIZE[night - 1] * LAST_STAND_SHARE))
+	var few := n <= maxi(LAST_STAND_MIN, roundi(wave_size(night) * LAST_STAND_SHARE))
 	if not few and _night_time - _last_spawn < LAST_STAND_LATEST:
 		return
 	_last_stand = true
@@ -1979,7 +2093,7 @@ func _place_stages() -> void:
 ## Every frame at night: charge when enough have gathered, or when the
 ## stragglers stop coming; shift spawning toward the warbands losing fewest.
 func _update_bands(delta: float) -> void:
-	var wave := float(WAVE_SIZE[night - 1]) / maxf(1.0, float(bands.size()))
+	var wave := float(wave_size(night)) / maxf(1.0, float(bands.size()))
 	for k: int in range(bands.size()):
 		var band: Dictionary = bands[k]
 		var g := int(band["gathered"])

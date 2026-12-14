@@ -44,6 +44,13 @@ var _music: Node
 var _music_t := 0.0
 var _dark: Node2D
 var hud: GameHud
+var map_index := 0
+const MAPS := [
+	{"name": "Graywell Plateau", "gen": "generate", "seed": 11,
+		"blurb": "The beacon on a rocky plateau ringed by cliffs, with a few ramps up. A good first map."},
+	{"name": "Drowned City", "gen": "generate_city", "seed": 23,
+		"blurb": "A flooded city. The beacon's square sits on an island: five bridges, a maze of streets and houses, a canyon to the north-west. Harder."},
+]
 var _paused := false
 var _speed := 1
 var _zoom_index := 2
@@ -78,7 +85,7 @@ func _ready() -> void:
 	add_child(_music)
 	_build_ui()
 	_new_game()
-	_show_overlay("[font_size=22][b]GRAYWELL[/b][/font_size]\n\nA rescue ship is coming for the last keeper of Relay Beacon 7.\nIts signal has woken something in the hills.\nHold the beacon for 8 nights against the swarm.\n\n[color=#ffd23a]Click to begin[/color]   (H: how to play)")
+	hud.show_title()
 
 
 func _new_game() -> void:
@@ -89,7 +96,7 @@ func _new_game() -> void:
 	map = ColonyMapScript.new()
 	add_child(map)
 	move_child(map, 0)
-	map.generate(Sim.MAP_W, Sim.MAP_H, 11)
+	map.call(MAPS[map_index]["gen"], Sim.MAP_W, Sim.MAP_H, int(MAPS[map_index]["seed"]))
 	sim = Sim.new()
 	sim.setup(map.grid, map.beacon, _rng.randi(), map.water_cells, map.bridge_cells)
 	map.structures = sim.structures
@@ -105,8 +112,6 @@ func _new_game() -> void:
 	camera.position = (Vector2(map.beacon) + Vector2(0.5, 0.5)) * TILE
 	_set_zoom(1)
 	_say("Day 1. Build walls and turrets, then start the night (Enter).")
-	if hud != null:
-		hud.help.visible = true
 	_last_phase = sim.phase
 	_refresh_ui()
 
@@ -246,7 +251,7 @@ func _upload_corpses() -> void:
 func _process(delta: float) -> void:
 	_pan_with_keys(delta)
 	map.time += delta
-	if sim.phase == "night" and not _paused and not hud.help.visible and not hud.overlay.visible:
+	if sim.phase == "night" and not _paused and not hud.help.visible and not hud.overlay.visible and not hud.title_screen.visible and not hud.coach.is_open():
 		for _r: int in range(_speed):
 			sim._night_frame(delta)
 			_update_corpses(delta)
@@ -264,6 +269,51 @@ func _process(delta: float) -> void:
 	_fx.queue_redraw()
 	_wx.queue_redraw()
 	hud.tick(delta)
+	_offer_tips()
+
+
+## Pans the camera so the screen point p comes to the middle.
+func look_at_screen(p: Vector2) -> void:
+	camera.position += (p - Vector2(320, 170)) / camera.zoom.x
+
+
+## First-time tips, each pointing at what it explains, as things come up.
+func _offer_tips() -> void:
+	var c := hud.coach
+	if not c.enabled or hud.title_screen.visible:
+		return
+	var to_screen := func(cell: Vector2) -> Vector2:
+		return get_canvas_transform() * ((cell + Vector2(0.5, 0.5)) * TILE)
+	if sim.phase == "day":
+		c.offer("beacon", func() -> Vector2: return to_screen.call(Vector2(sim.beacon)))
+		c.offer("build", func() -> Rect2: return hud.tool_bar_rect())
+		if not sim.spawn_points.is_empty():
+			c.offer("route", func() -> Vector2: return to_screen.call(Vector2(sim.spawn_points[0])))
+		c.offer("tonight", func() -> Rect2: return hud.day_rect())
+		if not sim.caches.is_empty():
+			var at: Vector2i = sim.caches[0]["cell"]
+			c.offer("cache", func() -> Vector2: return to_screen.call(Vector2(at)))
+		if sim.crew > 0:
+			c.offer("crew", func() -> Rect2: return hud.tool_rect("crew"))
+		if sim.power_use() > sim.power_supply():
+			c.offer("power", func() -> Rect2: return hud.top_rect("power"))
+		if c.seen("build"):
+			c.offer("start", func() -> Rect2: return hud.start_rect())
+		if sim.weather != "clear":
+			c.offer("weather", func() -> Rect2: return hud.top_rect("weather"))
+	elif sim.phase == "night" and sim.n > 0:
+		c.offer("night", func() -> Vector2: return to_screen.call(sim.pos[0]) if sim.n > 0 else Vector2(320, 180))
+		if sim.night >= 2 and sim.kills > 30:
+			c.offer("dark", func() -> Vector2: return to_screen.call(Vector2(sim.beacon)))
+		for b: Dictionary in sim.bands:
+			if int(b.get("gathered", 0)) > 5:
+				var at: Vector2i = b["cell"]
+				c.offer("massing", func() -> Vector2: return to_screen.call(Vector2(at)))
+				break
+		if sim.night >= 3 and sim.kills > 100:
+			c.offer("killzone", func() -> Vector2: return to_screen.call(Vector2(sim.beacon)))
+		if sim.warlord_at.x > -100.0:
+			c.offer("overlord", func() -> Vector2: return to_screen.call(sim.warlord_at))
 
 
 ## Tells the music how things stand: night or day, how close the swarm is to
@@ -789,6 +839,8 @@ func _cell_under_mouse() -> Vector2i:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if hud.title_screen.visible:
+		return
 	var motion := event as InputEventMouseMotion
 	if motion != null:
 		_hover = _cell_under_mouse()

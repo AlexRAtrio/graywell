@@ -299,6 +299,7 @@ var warlord_at := Vector2(-999, -999)   # where the warlord is (off-map: none)
 var _roar_t := 0.0
 var roars := 0
 var misses := 0
+var ability_fx: Array[Dictionary] = []  # {kind, a, b}: drained by the game to animate
 var _warlord_sent := false        # per raider: caution score + 5 (0..10)
 var _replan_next := 0
 var _replan_wait := 0
@@ -2167,7 +2168,8 @@ func use_ability(name: String, at: Vector2) -> bool:
 				at = kp + (at - kp).normalized() * float(spec["range"])
 			_flares.append({"p": at, "t": float(spec["seconds"])})
 			_scare(at, float(spec["radius"]), true)
-			_tracers.append({"a": kp, "b": at, "t": 0.3, "color": Color("#ff7a2f")})
+			ability_fx.append({"kind": "flare", "a": kp, "b": at})
+			events.append(["flare", at])
 		"charge":
 			# Dash toward the cursor, bowling over everything on the way.
 			var dir := (at - kp).normalized()
@@ -2187,9 +2189,10 @@ func use_ability(name: String, at: Vector2) -> bool:
 			for i: int in hit:
 				_kill(i, (pos[i] - kp).normalized().lerp(dir, 0.5).normalized(), 1.8)
 			_scare(end, 2.5, true)
+			ability_fx.append({"kind": "charge", "a": kp, "b": end})
+			events.append(["zap", end])
 			keeper["pos"] = end
 			_keeper_path.clear()
-			_blasts.append({"p": end, "t": 0.0, "r": 1.2})
 		"fix":
 			var r: float = spec["radius"]
 			var fixed := 0

@@ -94,6 +94,9 @@ func _ready() -> void:
 	_build_ui()
 	_new_game()
 	hud.show_title()
+	var demo := _demo_night()
+	if demo > 0:
+		_setup_demo(demo)
 
 
 ## A fresh run on the current map; `seed` replays a saved one.
@@ -1324,3 +1327,44 @@ func _screenshot() -> void:
 		var path := OS.get_system_dir(OS.SYSTEM_DIR_PICTURES).path_join(name)
 		img.save_png(path)
 		_say("Screenshot saved: %s" % path)
+
+
+## Demo scene for screenshots and trailers: `--demo=5` after `--` on the
+## command line, or `?demo=5` in the web build's address. Skips the title,
+## builds a fortified base and starts that night.
+func _demo_night() -> int:
+	var args: PackedStringArray = OS.get_cmdline_user_args()
+	if OS.has_feature("web"):
+		args.append(String(JavaScriptBridge.eval("location.search.replace('?', '--')", true)))
+	for a: String in args:
+		if a.begins_with("--demo="):
+			return int(a.get_slice("=", 1))
+	return 0
+
+
+func _setup_demo(n: int) -> void:
+	hud.coach.enabled = false
+	hud._finish_title()
+	sim.night = n
+	sim.scrap = 5000.0
+	var b := sim.beacon
+	var plan := [["generator", Vector2i(-2, 2)], ["generator", Vector2i(2, 2)],
+		["turret", Vector2i(-3, -2)], ["turret", Vector2i(3, -2)], ["turret", Vector2i(-3, 3)], ["turret", Vector2i(3, 3)],
+		["mg", Vector2i(0, -4)], ["mg", Vector2i(-5, 0)], ["mg", Vector2i(5, 0)], ["mg", Vector2i(0, 5)],
+		["light", Vector2i(-4, -4)], ["light", Vector2i(4, -4)], ["light", Vector2i(-4, 4)], ["light", Vector2i(4, 4)],
+		["catapult", Vector2i(-1, -2)], ["catapult", Vector2i(1, 3)]]
+	for r in range(7, 9):
+		for k: int in range(64):
+			var d := Vector2(r, 0).rotated(TAU * k / 64.0)
+			if absf(d.x) > 2.0 and absf(d.y) > 2.0:
+				plan.append(["wall", Vector2i(d.round())])
+	for m: int in range(12):
+		plan.append(["mine", Vector2i(Vector2(10, 0).rotated(TAU * m / 12.0).round())])
+	for p: Array in plan:
+		var c: Vector2i = b + Vector2i(p[1])
+		if sim.can_place(String(p[0]), c):
+			sim._place(String(p[0]), c, true)
+	for k: String in ["range", "rate", "walls"]:
+		if sim.upgrades.has(k):
+			sim.upgrades[k] = 2
+	sim._start_night()

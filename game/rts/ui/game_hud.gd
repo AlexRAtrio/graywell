@@ -584,7 +584,7 @@ func _refresh_day() -> void:
 		var cost := sim.upgrade_cost(k)
 		var b: Button = _upgrade_buttons[k]
 		var lvl: int = sim.upgrades[k]
-		var pips := "■".repeat(lvl) + "□".repeat(int(HordeSim.UPGRADES[k]["max"]) - lvl)
+		var pips := "|".repeat(lvl) + "·".repeat(int(HordeSim.UPGRADES[k]["max"]) - lvl)   # glyphs the bundled font has (web has no fallback)
 		b.text = "%s %s %s" % [pips, UPGRADE_SHORT.get(k, k), "max" if cost < 0 else str(cost)]
 		b.disabled = cost < 0 or sim.scrap < cost
 

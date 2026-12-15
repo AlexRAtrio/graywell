@@ -10,6 +10,7 @@ const PawnAtlasScript := preload("res://game/rts/pawn_atlas.gd")
 const DarknessScript := preload("res://game/rts/darkness.gd")
 const SfxScript := preload("res://game/rts/sfx.gd")
 const MusicScript := preload("res://game/rts/music.gd")
+const HiveViewScript := preload("res://game/rts/hive_view.gd")
 const INK := Color("#1d1a17")
 const ZOOM_LEVELS: Array[float] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0]
 # Ragdolls: the killing shot throws the body back and up; it spins, bounces,
@@ -70,6 +71,7 @@ var sim: HordeSim
 var _last_phase := ""
 var _sim_seed := 0
 var _recorded := false
+var _hive_view: Node2D   # F9: the swarm's mind, for tuning
 
 
 func _ready() -> void:
@@ -83,6 +85,9 @@ func _ready() -> void:
 	_wx = Node2D.new()
 	_wx.draw.connect(_draw_weather)
 	add_child(_wx)
+	_hive_view = HiveViewScript.new()
+	_hive_view.set("game", self)
+	add_child(_hive_view)
 	camera = Camera2D.new()
 	add_child(camera)
 	camera.make_current()
@@ -403,10 +408,27 @@ func _drain_sim() -> void:
 		elif was == "night" and sim.phase == "day":
 			_sfx.play("dawn")
 			save_game(Profile.AUTO)
-			_show_event()
+			_show_debrief()
 		if sim.phase == "won" or sim.phase == "lost":
 			_end_of_run()
 		_refresh_ui()
+
+
+## Dawn: what the Hive learned last night, then the day's event.
+func _show_debrief() -> void:
+	var lines: Array[String] = sim.hive.memory.debrief_lines
+	if lines.is_empty():
+		_show_event()
+		return
+	var body := ""
+	for l: String in lines:
+		var cut := l.find(": ")
+		if cut > 0:
+			body += "[color=#ffb63a]%s[/color]%s\n" % [l.substr(0, cut + 1), l.substr(cut + 1)]
+		else:
+			body += l + "\n"
+	hud.show_overlay("[font_size=14][b]WHAT THE HIVE LEARNED[/b][/font_size]\n[color=#9aa38a]Night %d[/color]\n\n%s" % [sim.night - 1, body.strip_edges()],
+		[["Continue", _show_event]], true)
 
 
 ## This dawn's event, as a card with its choices.
@@ -1299,6 +1321,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			hud.toggle_menu()
 		KEY_F12:
 			_screenshot()
+		KEY_F9:
+			_hive_view.call("toggle")
 		KEY_F11:
 			var full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if full else DisplayServer.WINDOW_MODE_FULLSCREEN)

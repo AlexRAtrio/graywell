@@ -12,6 +12,12 @@ config/icon="res://art/icon.png"
 config/version="0.11.0"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 
+[audio]
+
+; Web: mix like desktop. The default "sample" playback goes straight to Web
+; Audio and stays silent for the buses and sounds this game makes at runtime.
+general/default_playback_type.web=0
+
 [debug]
 
 gdscript/warnings/untyped_declaration=1

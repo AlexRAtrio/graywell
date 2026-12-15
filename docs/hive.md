@@ -84,9 +84,10 @@ what the swarm does; the Director (H2) reads it.
 - Saved as `save_state()["hive_memory"]`; older saves load with a blank
   memory.
 
-## Experiment: the scripted swarm (branch hive-scripted)
+## The scripted swarm (title screen: SWARM AI > Scripted)
 
-`core/hive/scripted.gd` (`HiveScripted`, switched on by `Hive.SCRIPTED`)
+`core/hive/scripted.gd` (`HiveScripted`, picked by `HordeSim.scripted_ai`,
+set from the title screen's switch, kept in saves; arena `ai=scripted`)
 replaces the Director's decisions with five hand-crafted strategies:
 Flood (four sides at once), Spearhead (all massed on one side), Pincer (two
 opposite sides together), Siege (brutes and sappers first, the rest 10 s

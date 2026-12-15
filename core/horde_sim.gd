@@ -343,6 +343,14 @@ var endless := false               # keep going after the ship lands
 # Trial rule: walls are much tougher but block line of sight, so guns and
 # the keeper can't shoot across them (catapults lob over).
 var solid_walls := false
+## Which swarm AI runs the nights: false the adaptive Director
+## (core/hive/director.gd), true the scripted one (core/hive/scripted.gd).
+## Pick it before setup(); a save keeps it.
+var scripted_ai := false:
+	set(v):
+		scripted_ai = v
+		if hive != null and (hive.director is HiveScripted) != v:
+			hive.director = HiveScripted.new(self) if v else HiveDirector.new(self)
 const SOLID_WALL_HP := 3.0
 const KEEPER_GUN_RATE := 1.8
 var _wallm := PackedByteArray()          # per cell: 1 where a wall stands
@@ -602,13 +610,14 @@ func save_state() -> Dictionary:
 		"temper": _temper.duplicate(), "rng": _rng.state,
 		"known": planner.known, "witnessed": planner.witnessed,
 		"day_hours": day_hours, "sites": sites.duplicate(true), "expeditions": expeditions.duplicate(true),
-		"event": event, "nests_burned": nests_burned, "solid_walls": solid_walls,
+		"event": event, "nests_burned": nests_burned, "solid_walls": solid_walls, "scripted_ai": scripted_ai,
 		"hive_memory": hive.memory.save_state(),
 	}
 
 
 ## Lays a saved day over a fresh setup() of the same map.
 func load_state(d: Dictionary) -> void:
+	scripted_ai = bool(d.get("scripted_ai", false))
 	manned.clear()
 	crew = 0
 	for c: Vector2i in structures.keys():

@@ -6,12 +6,8 @@ var _map := "plateau"
 ##
 ##   godot --headless --path . -s tools/balance/balance.gd -- [bots=naive,funnel,mixed] [nights=8] [seeds=2]
 ##
-## Bots, each building by day with what scrap it has:
-##   none    builds nothing (the floor)
-##   naive   turrets scattered round the beacon
-##   funnel  a wall ring with one gap, mines in the gap, catapults and turrets behind it
-##   mixed   a looser ring of MG nests, catapults, floodlights and turrets, with generators
-##           to power them, repaired each day
+## Bots (tools/arena/bots.gd): none, naive, funnel, gaps, mixed, turtle, maze.
+## For measuring the swarm's play, use tools/arena/arena.gd.
 
 const DT := 1.0 / 60.0
 const MAX_NIGHT_SECONDS := 600.0
@@ -54,7 +50,7 @@ func _campaign(bot: String, seed: int, nights: int) -> void:
 	rng.seed = seed
 	var start := Time.get_ticks_msec()
 	while sim.phase == "day" and sim.night <= nights:
-		_build(bot, sim, rng)
+		ArenaBots.build(bot, sim, rng)
 		sim._build_flow()
 		var night := sim.night
 		var built := sim.structures.size()
@@ -145,76 +141,3 @@ func _campaign(bot: String, seed: int, nights: int) -> void:
 			sim.routs - r0, built - sim.structures.size(), built, int(sim.scrap), int(t)])
 	print("%-6s seed %d  => %s after night %d  (%.1f s real)" % [bot, seed, sim.phase.to_upper(), mini(sim.night, nights), (Time.get_ticks_msec() - start) / 1000.0])
 	map.free()
-
-
-func _try(sim: HordeSim, what: String, c: Vector2i) -> void:
-	if sim.can_place(what, c):
-		sim._place(what, c)
-
-
-func _build(bot: String, sim: HordeSim, rng: RandomNumberGenerator) -> void:
-	var b := sim.beacon
-	for c: Vector2i in sim.structures.keys():
-		sim._repair(c)
-	match bot:
-		"naive":
-			for _k: int in range(3000):
-				if sim.scrap < 40:
-					break
-				_try(sim, "turret", b + Vector2i(rng.randi_range(-7, 7), rng.randi_range(-7, 7)))
-		"funnel":
-			var r := 9
-			for y: int in range(-r, r + 1):
-				for x: int in range(-r, r + 1):
-					if maxi(absi(x), absi(y)) == r and not (y == r and absi(x) <= 1):
-						_try(sim, "wall", b + Vector2i(x, y))
-			for k: int in range(4):
-				for x: int in range(-1, 2):
-					if sim.scrap > 60:
-						_try(sim, "mine", b + Vector2i(x, r + 2 + k * 2))
-			var turn := 0
-			for sp: Vector2i in [Vector2i(0, 4), Vector2i(-3, 4), Vector2i(3, 4), Vector2i(-2, 7), Vector2i(2, 7), Vector2i(0, 1), Vector2i(-5, 3), Vector2i(5, 3), Vector2i(-4, 7), Vector2i(4, 7)]:
-				_try(sim, "catapult" if turn % 2 == 0 else "turret", b + sp)
-				turn += 1
-			for _k: int in range(500):
-				if sim.scrap < 40:
-					break
-				_try(sim, "turret", b + Vector2i(rng.randi_range(-4, 4), rng.randi_range(3, 8)))
-		"gaps":
-			# Like a player: guns and a catapult inside the plateau, then walls
-			# in the gaps of its cliff ring with what's left.
-			var spots: Array[Vector2i] = []
-			for y: int in range(-9, 10):
-				for x: int in range(-11, 12):
-					var r := (Vector2(x, y) * Vector2(1.0, 1.35)).length()
-					if r > 7.0 and r < 10.5:
-						spots.append(b + Vector2i(x, y))
-			var budget := sim.scrap * 0.7
-			var turn := 0
-			for _k: int in range(400):
-				if sim.scrap < 40 or spots.is_empty() or sim.scrap < float(sim.scrap) - budget:
-					break
-				var before := sim.scrap
-				_try(sim, ["turret", "turret", "catapult", "mg", "generator", "light"][turn % 6], spots[rng.randi() % spots.size()])
-				if sim.scrap < before:
-					budget -= before - sim.scrap
-					turn += 1
-				if budget <= 0:
-					break
-			for y: int in range(-16, 17):
-				for x: int in range(-20, 21):
-					var c := b + Vector2i(x, y)
-					var r := (Vector2(x, y) * Vector2(1.0, 1.35)).length()
-					if r > 12.5 and r < 17.0 and sim.grid.in_bounds(c) and sim.grid.get_terrain(c) == TileGrid.Terrain.OPEN:
-						_try(sim, "wall", c)
-		"mixed":
-			var order := ["mg", "catapult", "light", "turret"]
-			for _k: int in range(3000):
-				if sim.scrap < 40:
-					break
-				var a := rng.randf() * TAU
-				var d := rng.randf_range(3.0, 7.0)
-				var what: String = order[_k % order.size()]
-				if (what == "mg" or what == "light") and sim.power_use() + 2 > sim.power_supply():
-					what = "generator"
-				_try(sim, what, b + Vector2i((Vector2.from_angle(a) * d).round()))

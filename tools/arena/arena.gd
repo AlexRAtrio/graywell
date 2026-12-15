@@ -5,7 +5,7 @@ extends SceneTree
 ## swarm's mind should move these numbers the right way.
 ##
 ##   godot --headless --path . -s tools/arena/arena.gd -- [bots=turtle,killbox,spread,maze]
-##       [nights=8] [seeds=1] [map=plateau|city] [immortal=1] [bonus=0] [debrief=0] [out=user://arena.json]
+##       [nights=8] [seeds=1] [map=plateau|city] [immortal=1] [bonus=0] [ai=adaptive|scripted] [debrief=0] [out=user://arena.json]
 ##
 ## immortal=1 (the default) gives the beacon its HP back each dawn, so every
 ## night is played and measured even when the bot would have lost.
@@ -32,7 +32,7 @@ const MAX_NIGHT_SECONDS := 600.0
 
 func _initialize() -> void:
 	var args := {"bots": "turtle,killbox,spread,maze", "nights": "8", "seeds": "1", "map": "plateau",
-		"immortal": "1", "bonus": "0", "out": "user://arena.json", "debrief": "0"}
+		"immortal": "1", "bonus": "0", "ai": "adaptive", "out": "user://arena.json", "debrief": "0"}
 	for a: String in OS.get_cmdline_user_args():
 		var kv := a.split("=")
 		if kv.size() == 2:
@@ -40,7 +40,7 @@ func _initialize() -> void:
 	var runs: Array = []
 	for bot: String in String(args["bots"]).split(","):
 		for seed: int in range(int(args["seeds"])):
-			runs.append(_campaign(bot, seed, int(args["nights"]), String(args["map"]), args["immortal"] == "1", float(args["bonus"]), args["debrief"] == "1"))
+			runs.append(_campaign(bot, seed, int(args["nights"]), String(args["map"]), args["immortal"] == "1", float(args["bonus"]), args["debrief"] == "1", args["ai"] == "scripted"))
 	_summary(runs)
 	var f := FileAccess.open(String(args["out"]), FileAccess.WRITE)
 	if f != null:
@@ -50,13 +50,14 @@ func _initialize() -> void:
 	quit()
 
 
-func _campaign(bot: String, seed: int, nights: int, map_name: String, immortal: bool, bonus: float, debrief: bool) -> Dictionary:
+func _campaign(bot: String, seed: int, nights: int, map_name: String, immortal: bool, bonus: float, debrief: bool, scripted: bool = false) -> Dictionary:
 	var map := ColonyMap.new()
 	if map_name == "city":
 		map.generate_city(HordeSim.MAP_W, HordeSim.MAP_H, 23)
 	else:
 		map.generate(HordeSim.MAP_W, HordeSim.MAP_H, 11)
 	var sim := HordeSim.new()
+	sim.scripted_ai = scripted
 	sim.setup(map.grid, map.beacon, 1000 + seed, map.water_cells, map.bridge_cells)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed

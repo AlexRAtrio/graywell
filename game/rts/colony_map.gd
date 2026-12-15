@@ -431,6 +431,8 @@ func _draw() -> void:
 						continue
 					_block(c, r, ROCK, ROCK_TOP, func(n: Vector2i) -> bool: return grid.get_terrain(n) == TileGrid.Terrain.ROCK and not (grid.in_bounds(n) and ground[n.x + n.y * grid.width] == WATER))
 				TileGrid.Terrain.WALL:
+					if parts.has(c):
+						continue   # under a big building, drawn by the game
 					if structures.has(c):
 						if structures[c]["kind"] != "wall":
 							continue
@@ -473,7 +475,7 @@ func _solid(c: Vector2i) -> bool:
 	if not grid.in_bounds(c):
 		return false
 	var t := grid.get_terrain(c)
-	if t == TileGrid.Terrain.WALL and structures.has(c) and structures[c]["kind"] != "wall":
+	if t == TileGrid.Terrain.WALL and (parts.has(c) or (structures.has(c) and structures[c]["kind"] != "wall")):
 		return false
 	if ground[c.x + c.y * grid.width] == WATER:
 		return false
@@ -485,7 +487,7 @@ func _is_wood(n: Vector2i) -> bool:
 
 
 func _is_stone(n: Vector2i) -> bool:
-	return grid.in_bounds(n) and grid.get_terrain(n) == TileGrid.Terrain.WALL and not structures.has(n)
+	return grid.in_bounds(n) and grid.get_terrain(n) == TileGrid.Terrain.WALL and not structures.has(n) and not parts.has(n)
 
 
 ## A solid block that merges with same-kind neighbours: outlined only on the

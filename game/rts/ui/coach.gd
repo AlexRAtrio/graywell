@@ -14,7 +14,7 @@ const TIPS := {
 	"route": ["Their route", "The red line is where they'll walk. Build to bend it past your guns."],
 	"tonight": ["Tonight", "Who's coming, the weather, and upgrades."],
 	"start": ["Ready?", "Start the night here, or press Enter."],
-	"night": ["The swarm", "Hover an alien to read it. Right-click moves your keeper; 1-3 abilities."],
+	"night": ["The swarm", "They're wary at first: early nights they probe and pull back. Each night they grow bolder. Hover one to read its mind."],
 	"dark": ["Light helps aim", "Guns miss in the dark. In light, every shot hits."],
 	"power": ["No power", "Lights and MGs need power. Build a Generator (9)."],
 	"cache": ["Scavenge", "Right-click to walk the keeper over crates and survivors."],

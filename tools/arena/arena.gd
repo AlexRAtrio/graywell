@@ -73,6 +73,7 @@ func _campaign(bot: String, seed: int, nights: int, map_name: String, immortal: 
 		var k0 := sim.kills
 		var r0 := sim.routs
 		var wave := sim.to_spawn
+		var doctrine := sim.hive.director.doctrine
 		sim._start_night()
 		wave = sim.to_spawn
 		var t := 0.0
@@ -92,20 +93,20 @@ func _campaign(bot: String, seed: int, nights: int, map_name: String, immortal: 
 		var sides := {}
 		for m: Dictionary in sim.hive.log:
 			moves[m["what"]] = int(moves.get(m["what"], 0)) + 1
-			if m["what"] == "charge" or m["what"] == "come again":
+			if m["what"] in ["charge", "come again", "pivot", "storm", "commit"]:
 				sides[m["side"]] = true
 		var lost := built - sim.structures.size()
 		var kills := sim.kills - k0
 		var row := {
-			"night": night, "result": sim.phase if sim.phase != "night" else "timeout",
+			"night": night, "doctrine": doctrine, "result": sim.phase if sim.phase != "night" else "timeout",
 			"wave": wave, "kills": kills, "fled": sim.routs - r0,
 			"beacon": hp0 - maxi(sim.beacon_hp, 0), "breach": snappedf(breach, 0.1),
 			"lost": lost, "built": built, "cost": snappedf(float(kills) / maxf(1.0, float(lost)), 0.1),
 			"moves": moves, "sides": sides.size(), "seconds": int(t), "check": _checksum(sim),
 		}
 		out["nights"].append(row)
-		print("%-8s s%d n%d %-7s beacon %3d  breach %5.1f  lost %3d/%3d  cost %6.1f  kills %5d  sides %d  moves %s  check %d" % [
-			bot, seed, night, row["result"], row["beacon"], breach, lost, built, row["cost"], kills, row["sides"], str(moves), row["check"]])
+		print("%-8s s%d n%d %-14s %-7s beacon %3d  breach %5.1f  lost %3d/%3d  cost %6.1f  kills %5d  sides %d  moves %s  check %d" % [
+			bot, seed, night, row["doctrine"], row["result"], row["beacon"], breach, lost, built, row["cost"], kills, row["sides"], str(moves), row["check"]])
 		if sim.phase == "lost" and immortal:
 			# Keep playing: dawn comes as if the beacon had held.
 			sim.phase = "night"

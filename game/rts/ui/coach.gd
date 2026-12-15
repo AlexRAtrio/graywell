@@ -5,7 +5,6 @@ extends Control
 ## one at a time, in the order they come up. While one is open the night is
 ## paused. "Got it" closes it; "No more tips" turns them all off.
 
-const SAVE := "user://settings.cfg"
 const BOX_W := 190.0
 
 ## id -> [title, text]. Kept short: the manual has the long version.
@@ -15,14 +14,18 @@ const TIPS := {
 	"route": ["Their route", "The red line is where they'll walk. Build to bend it past your guns."],
 	"tonight": ["Tonight", "Who's coming, the weather, and upgrades."],
 	"start": ["Ready?", "Start the night here, or press Enter."],
-	"night": ["The swarm", "Hover an alien to read it. Right-click moves your keeper; 1-3 abilities."],
+	"night": ["The swarm", "They're wary at first: early nights they probe and pull back. Each night they grow bolder. Hover one to read its mind."],
 	"dark": ["Light helps aim", "Guns miss in the dark. In light, every shot hits."],
 	"power": ["No power", "Lights and MGs need power. Build a Generator (9)."],
 	"cache": ["Scavenge", "Right-click to walk the keeper over crates and survivors."],
-	"crew": ["Crew", "Use the Crew tool (0) on a gun: it fires faster."],
+	"crew": ["Crew", "Use the Crew tool (0) on a gun or catapult: it fires faster."],
 	"massing": ["Massing", "Warbands gather out of range, then charge together."],
 	"killzone": ["They learn", "They won't trickle into a kill zone: they mass and rush it, or go round."],
 	"overlord": ["The OVERLORD", "Its roar makes them charge. Kill it and they break."],
+	"daylight": ["Daylight", "Walking by day uses up daylight. Build all you like; when it's gone, start the night."],
+	"wreck": ["A wreck", "Salvage it (2 h on site) for a free upgrade."],
+	"nest": ["A nest", "Burn it (2 h on site): 15% fewer aliens tonight."],
+	"expedition": ["Send crew", "Crew tool (0) on a crate, wreck or nest sends someone there. They may not come back."],
 	"weather": ["Weather", "Tonight's weather changes range, speed and light. See the Tonight panel."],
 }
 
@@ -173,7 +176,7 @@ func _draw() -> void:
 
 func _load() -> void:
 	var cf := ConfigFile.new()
-	if cf.load(SAVE) == OK:
+	if cf.load(Profile.path(Profile.SETTINGS)) == OK:
 		enabled = bool(cf.get_value("tips", "enabled", true))
 		for id: String in cf.get_value("tips", "seen", []):
 			_seen[id] = true
@@ -181,7 +184,7 @@ func _load() -> void:
 
 func _save() -> void:
 	var cf := ConfigFile.new()
-	cf.load(SAVE)
+	cf.load(Profile.path(Profile.SETTINGS))
 	cf.set_value("tips", "enabled", enabled)
 	cf.set_value("tips", "seen", _seen.keys())
-	cf.save(SAVE)
+	cf.save(Profile.path(Profile.SETTINGS))

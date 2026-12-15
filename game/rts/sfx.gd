@@ -35,6 +35,7 @@ func _ready() -> void:
 	_streams["zap"] = _zap(0.3, 1800.0, 120.0, 0.5)
 	for k: int in range(POOL):
 		var p := AudioStreamPlayer.new()
+		p.bus = Profile.ensure_bus("Sfx")
 		add_child(p)
 		_players.append(p)
 

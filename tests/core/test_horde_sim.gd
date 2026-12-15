@@ -494,7 +494,7 @@ func test_a_massacre_makes_the_band_pull_back_and_come_again() -> void:
 		if sim.holding[i] == 3:
 			back += 1
 	assert_int(back).is_greater_equal(40)
-	sim._update_bands(HordeSim.REGROUP_SECONDS)
+	sim._update_bands(HordeSim.REGROUP_MAX)
 	var again := 0
 	for i: int in range(sim.n):
 		if sim.holding[i] == 0 and sim.courage[i] >= 0.8:
@@ -541,3 +541,37 @@ func test_rock_blocks_sight_too() -> void:
 	sim.solid_walls = true
 	assert_bool(sim._sight(Vector2i(30, 10), Vector2(36, 10))).is_false()
 	assert_bool(sim._sight(Vector2i(30, 12), Vector2(36, 12))).is_true()
+
+
+func test_after_a_killbox_the_band_comes_from_another_side() -> void:
+	var sim := _sim()
+	sim.night = 3
+	sim._start_night()
+	var box := Vector2(sim.beacon) + Vector2(8, 0)   # killbox east of the beacon
+	for k: int in range(60):
+		sim._add_raider(box + Vector2(4, float(k % 5) - 2.0))
+		sim.group[sim.n - 1] = 0
+	var b: Dictionary = sim.bands[0]
+	b["recent"] = HordeSim.REGROUP_LOSS + 1.0
+	b["where"] = box * 40.0
+	b["wn"] = 40.0
+	sim._update_bands(0.1)
+	assert_bool(b.has("flank")).is_true()
+	var ang := (Vector2(b["flank"]) - Vector2(sim.beacon)).angle()
+	assert_float(absf(angle_difference(ang, 0.0))).is_greater(HordeSim.FLANK_AVOID - 0.01)
+	# Walking there: after a while the band is nearer the flank than it was.
+	var before := 0.0
+	var m := 0
+	for i: int in range(sim.n):
+		if sim.holding[i] == 3:
+			before += sim.pos[i].distance_to(Vector2(b["flank"]))
+			m += 1
+	for _s: int in range(1500):   # 25 s at 60 fps
+		sim._night_frame(1.0 / 60.0)
+	var after := 0.0
+	var m2 := 0
+	for i: int in range(sim.n):
+		if sim.holding[i] == 3:
+			after += sim.pos[i].distance_to(Vector2(b["flank"]))
+			m2 += 1
+	assert_float(after / maxf(1, m2)).is_less(before / maxf(1, m) * 0.7)

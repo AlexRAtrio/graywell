@@ -9,7 +9,7 @@ config/name="Graywell"
 config/description="Hold the beacon against the alien horde."
 run/main_scene="res://game/rts/horde_game.tscn"
 config/icon="res://art/icon.png"
-config/version="0.11.0"
+config/version="0.12.0"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 
 [audio]

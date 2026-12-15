@@ -353,6 +353,7 @@ var solid_walls := false
 const SOLID_WALL_HP := 3.0
 const KEEPER_GUN_RATE := 1.8
 var _wallm := PackedByteArray()          # per cell: 1 where a wall stands
+var _rockm := PackedByteArray()          # per cell: 1 where rock, cliff or ruin blocks the view
 var ability_fx: Array[Dictionary] = []  # {kind, a, b}: drained by the game to animate
 var _warlord_sent := false        # per raider: caution score + 5 (0..10)
 var _replan_next := 0
@@ -489,6 +490,22 @@ func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int, p_water: Array[Vecto
 	_alloc()
 	_wallm = PackedByteArray()
 	_wallm.resize(MAP_W * MAP_H)
+	# Natural cover: rock, cliffs, ruins and house walls block sight; water
+	# (and the bridges over it) never does.
+	_rockm = PackedByteArray()
+	_rockm.resize(MAP_W * MAP_H)
+	var wet := {}
+	for c: Vector2i in water:
+		wet[c] = true
+	for b: Array in bridges:
+		for c: Vector2i in b:
+			wet[c] = true
+	for y: int in range(MAP_H):
+		for x: int in range(MAP_W):
+			var c := Vector2i(x, y)
+			var t := grid.get_terrain(c)
+			if not wet.has(c) and (t == TileGrid.Terrain.ROCK or t == TileGrid.Terrain.RUINS or t == TileGrid.Terrain.WALL):
+				_rockm[grid.index_of(c)] = 1
 	for off: Vector2i in [Vector2i(-3, 0), Vector2i(3, 0)]:
 		_place("turret", beacon + off, true)
 	keeper = {"pos": Vector2(beacon + Vector2i(0, 2)), "range": 8.0, "rate": 4.0, "cooldown": 0.0, "target": -1, "best": 1e9}
@@ -1067,8 +1084,8 @@ func _wall_hp() -> float:
 	return float(BUILD["wall"]["hp"]) * (1.0 + 0.5 * upgrades["walls"]) * (SOLID_WALL_HP if solid_walls else 1.0)
 
 
-## Line of sight from a gun's cell to p: with solid walls, no wall cell on
-## the way (half-tile steps).
+## Line of sight from a gun's cell to p: with solid walls, no wall, rock,
+## cliff or ruin on the way (half-tile steps). Water doesn't block.
 func _sight(from: Vector2i, p: Vector2) -> bool:
 	if not solid_walls:
 		return true
@@ -1078,7 +1095,7 @@ func _sight(from: Vector2i, p: Vector2) -> bool:
 	for k: int in range(1, steps):
 		var q := a.lerp(p, float(k) / steps)
 		var c := Vector2i(roundi(q.x), roundi(q.y))
-		if c != from and c != end and grid.in_bounds(c) and _wallm[grid.index_of(c)] == 1:
+		if c != from and c != end and grid.in_bounds(c) and (_wallm[grid.index_of(c)] == 1 or _rockm[grid.index_of(c)] == 1):
 			return false
 	return true
 

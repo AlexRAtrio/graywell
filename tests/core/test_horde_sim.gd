@@ -531,3 +531,13 @@ func test_a_killbox_becomes_known_and_routes_bend() -> void:
 	var before: float = sim.planner.known[sim.grid.index_of(Vector2i(box))]
 	sim._update_bands(0.1)
 	assert_float(sim.planner.known[sim.grid.index_of(Vector2i(box))]).is_greater(before + 4.0)
+
+
+func test_rock_blocks_sight_too() -> void:
+	var sim := HordeSim.new()
+	var g := TileGrid.new(HordeSim.MAP_W, HordeSim.MAP_H)
+	g.set_terrain(Vector2i(33, 10), TileGrid.Terrain.ROCK)
+	sim.setup(g, Vector2i(48, 32), 7)
+	sim.solid_walls = true
+	assert_bool(sim._sight(Vector2i(30, 10), Vector2(36, 10))).is_false()
+	assert_bool(sim._sight(Vector2i(30, 12), Vector2(36, 12))).is_true()

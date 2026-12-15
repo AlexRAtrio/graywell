@@ -1279,6 +1279,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					_say("Needs %d scrap." % Sim.BRIDGE_BLOW_COST)
 		KEY_ESCAPE:
 			hud.toggle_menu()
+		KEY_F12:
+			_screenshot()
 		KEY_F11:
 			var full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if full else DisplayServer.WINDOW_MODE_FULLSCREEN)
@@ -1310,3 +1312,15 @@ func _set_zoom(index: int) -> void:
 	_zoom_index = clampi(index, 0, ZOOM_LEVELS.size() - 1)
 	camera.zoom = Vector2.ONE * ZOOM_LEVELS[_zoom_index]
 
+
+## F12: saves what's on screen as a PNG in the Pictures folder (desktop) or
+## downloads it (web).
+func _screenshot() -> void:
+	var img := get_viewport().get_texture().get_image()
+	var name := "Graywell-%s.png" % Time.get_datetime_string_from_system().replace(":", "-")
+	if OS.has_feature("web"):
+		JavaScriptBridge.download_buffer(img.save_png_to_buffer(), name, "image/png")
+	else:
+		var path := OS.get_system_dir(OS.SYSTEM_DIR_PICTURES).path_join(name)
+		img.save_png(path)
+		_say("Screenshot saved: %s" % path)

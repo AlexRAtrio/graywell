@@ -63,8 +63,8 @@ const SNIPER_CHANCE := 0.08      # per sim step: chance a sniper takes a shot
 const OFFICER_CALM := 0.6        # share of the shock an officer cancels round him
 const SAPPER_DAMAGE := 70.0
 const SAPPER_RADIUS := 1.6
-const DAWN_SCRAP := 60         # paid at dawn, plus DAWN_SCRAP_PER_NIGHT per night survived
-const DAWN_SCRAP_PER_NIGHT := 20
+const DAWN_SCRAP := 40         # paid at dawn, plus DAWN_SCRAP_PER_NIGHT per night survived
+const DAWN_SCRAP_PER_NIGHT := 12
 const TYPE_FIELD := [0, 1, 0, 0, 2]
 const FIELD_BREAK_MULT := [1.0, 0.25, 0.03]
 const TYPE_DPS := [1.0, 4.0, 0.5, 1.0, 0.0]
@@ -144,8 +144,8 @@ const POWER_USE := {"light": 2, "mg": 2}
 # further out they are. The keeper picks one up by walking onto it, but the
 # noise draws NOISE_PER_CACHE more of the wave that night per cache.
 const CACHES_PER_DAY := 4
-const CACHE_SCRAP_MIN := 30
-const CACHE_SCRAP_PER_TILE := 1.5
+const CACHE_SCRAP_MIN := 20
+const CACHE_SCRAP_PER_TILE := 1.0
 const NOISE_PER_CACHE := 0.08
 # Survivors stranded on the map; the keeper rescues them by walking up to them.
 const SURVIVORS_PER_DAY := 1
@@ -159,7 +159,7 @@ const SITE_HOURS := {"wreck": 2.0, "nest": 2.0}
 const NEST_CUT := 0.15                 # each nest burned: this much less of tonight's wave
 const EXPEDITION_RISK := {"cache": 0.1, "wreck": 0.2, "nest": 0.35}
 const EXPEDITION_RISK_PER_TILE := 0.003
-const WRECK_SCRAP := 90
+const WRECK_SCRAP := 60
 # Dawn events: one each morning from day 2, a choice with a trade-off.
 # Each option: [label, scrap cost, effect id]. Effects are in _apply_event.
 const EVENTS := {
@@ -266,30 +266,36 @@ const START_SCRAP := 200
 # Buildables: cost, HP; turrets also range (tiles) and shots per second.
 const BUILD := {
 	"wall": {"cost": 2, "hp": 40.0},
-	"turret": {"cost": 40, "hp": 60.0, "range": 6.0, "rate": 2.0},
+	"turret": {"cost": 60, "hp": 60.0, "range": 6.0, "rate": 1.4},
 	# Lobs a boulder at the thickest crowd in range; everything near the impact
 	# dies and is thrown outward. Slow, can't hit close.
 	# Floodlight: raiders in its glow are frightened all night long.
 	# Machine-gun nest: a hail of fire at short range. Shreds a packed lane,
 	# wasted on a thin crowd in the open.
-	"mg": {"cost": 70, "hp": 80.0, "range": 4.5, "rate": 10.0},
+	"mg": {"cost": 100, "hp": 80.0, "range": 4.5, "rate": 7.0},
 	"light": {"cost": 40, "hp": 30.0, "radius": 4.5, "fear": 0.35},
 	# Mine: hidden in the ground (raiders don't see it, so it doesn't block),
 	# goes off once when a raider steps on it.
 	"mine": {"cost": 15, "radius": 1.3},
 	# Generator: power for floodlights and MG nests.
 	"generator": {"cost": 60, "hp": 50.0, "power": 6},
-	"catapult": {"cost": 60, "hp": 50.0, "range": 14.0, "min_range": 3.0, "rate": 0.35, "radius": 1.6, "flight": 1.1},
+	"catapult": {"cost": 90, "hp": 50.0, "range": 14.0, "min_range": 3.0, "rate": 0.28, "radius": 1.6, "flight": 1.1},
 }
 # Buildings bigger than one tile: width x height in tiles, from the cell
 # clicked (the anchor, top-left). Every cell is solid, blocks the swarm and
 # takes hits; the building lives in `structures` under its anchor only.
 const FOOTPRINT := {"catapult": Vector2i(2, 2)}
+## Each gun of a kind you already have makes the next one dearer by this
+## share of its price: upgrade what you have and wall it in, rather than
+## carpeting the map with guns.
+const GUN_PRICE_STEP := 0.35
+const ESCALATING := ["turret", "mg", "catapult"]
 const SCARE_COOLDOWN := 8.0
 const CORPSE_STAY := 12.0      # seconds a blood splat stays
 # The keeper: can be hurt by raiders in reach, goes down at 0 HP and gets up
 # at the beacon after KEEPER_DOWN seconds. Three abilities at night.
 const KEEPER_HP := 20.0
+const KEEPER_RATE := 2.8          # keeper's rifle, shots a second
 const KEEPER_DOWN := 8.0
 const KEEPER_REACH := 0.9         # tiles: raiders this close hit the keeper
 const ABILITIES := {
@@ -504,7 +510,7 @@ func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int, p_water: Array[Vecto
 				_rockm[grid.index_of(c)] = 1
 	for off: Vector2i in [Vector2i(-3, 0), Vector2i(3, 0)]:
 		_place("turret", beacon + off, true)
-	keeper = {"pos": Vector2(beacon + Vector2i(0, 2)), "range": 8.0, "rate": 4.0, "cooldown": 0.0, "target": -1, "best": 1e9}
+	keeper = {"pos": Vector2(beacon + Vector2i(0, 2)), "range": 8.0, "rate": KEEPER_RATE, "cooldown": 0.0, "target": -1, "best": 1e9}
 	for k: String in upgrades:
 		upgrades[k] = 0
 	keeper_hp = keeper_max_hp()
@@ -1071,7 +1077,7 @@ func gunner_rate() -> float:
 
 func _apply_keeper_upgrades() -> void:
 	keeper["range"] = keeper_range()
-	keeper["rate"] = 4.0 * (1.0 + 0.3 * upgrades["k_gun"])
+	keeper["rate"] = KEEPER_RATE * (1.0 + 0.3 * upgrades["k_gun"])
 
 
 func upgrade_cost(what: String) -> int:
@@ -1304,10 +1310,23 @@ func _hp_map() -> Dictionary:
 	return hp_of
 
 
+## What building one more `what` costs now: guns get dearer with each one
+## of that kind you already have.
+func build_cost(what: String) -> int:
+	var base := int(BUILD[what]["cost"])
+	if not ESCALATING.has(what):
+		return base
+	var have := 0
+	for c: Vector2i in structures:
+		if structures[c]["kind"] == what:
+			have += 1
+	return roundi(base * (1.0 + GUN_PRICE_STEP * have))
+
+
 func can_place(what: String, c: Vector2i) -> bool:
 	if what == "mine" and mines.has(c):
 		return false
-	if phase != "day" or scrap < float(BUILD[what]["cost"]):
+	if phase != "day" or scrap < float(build_cost(what)):
 		return false
 	var kc := Vector2i(Vector2(keeper["pos"]).round())
 	for q: Vector2i in cells_of(what, c):
@@ -1324,6 +1343,7 @@ func _place(what: String, c: Vector2i, free: bool = false) -> void:
 		if not free:
 			scrap -= int(spec["cost"])
 		return
+	var price := build_cost(what)
 	for q: Vector2i in cells_of(what, c):
 		grid.set_terrain(q, TileGrid.Terrain.WALL)
 		if q != c:
@@ -1342,7 +1362,7 @@ func _place(what: String, c: Vector2i, free: bool = false) -> void:
 	if what == "catapult":
 		catapults.append({"pos": center_of(c), "cell": c, "cooldown": 1.0, "arm": 0.0})
 	if not free:
-		scrap -= int(spec["cost"])
+		scrap -= price
 	_recompute_power()
 	_repath_dirty = true
 	structures_changed = true

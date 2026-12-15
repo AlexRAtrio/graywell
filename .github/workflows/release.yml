@@ -61,6 +61,10 @@ jobs:
           test -s build/macos/Graywell.zip
           test -s build/web/index.html
           ls -la build/web
+          # Smoke test: boot the exported game pack for a few seconds and
+          # fail on any script error (catches files left out of the export).
+          $G --headless --main-pack build/web/index.pck --quit-after 300 2>&1 | tee /tmp/smoke.log
+          if grep -E "SCRIPT ERROR|Failed to load script" /tmp/smoke.log; then exit 1; fi
           cd build/windows && zip -q ../Graywell-windows.zip Graywell.exe && cd ../..
           cp build/macos/Graywell.zip build/Graywell-macos.zip
           cd build/web && zip -q -r ../Graywell-web.zip . && cd ../..

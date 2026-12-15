@@ -1,7 +1,6 @@
 # Godot
 .godot/
 *.import.tmp
-export_presets.cfg
 /build/
 
 # Local Godot binary (copied in for convenience, not versioned)

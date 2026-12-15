@@ -13,7 +13,7 @@ See [docs/design.md](docs/design.md) for the design brief and milestones.
 
 ## Layout
 
-- `core/` the simulation: `horde_sim.gd` (the horde, buildings, nights, economy), `flow_planner.gd` (the swarm's routing), `tile_grid.gd`. No nodes or scene tree.
+- `core/` the simulation: `horde_sim.gd` (the horde, buildings, nights, economy), `flow_planner.gd` (the swarm's routing), `tile_grid.gd`. No nodes or scene tree. `core/hive/` the swarm's mind (see `docs/hive.md`): two AIs picked on the title screen, the adaptive Director (`director.gd`) and the scripted one (`scripted.gd`), plus its memory across nights.
 - `game/rts/` the game scene (`horde_game.tscn`), map generation, art drawn in code, sound, music and the HUD (`ui/`).
 - `game/spike/topdown_map.gd` the top-down map base the game builds on.
 - `tests/` gdUnit4 suites for `core/` and the HUD.

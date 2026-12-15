@@ -27,6 +27,14 @@ const WARLORD_DPS := 15.0
 const WAVE_SECONDS := 40.0     # how long a night's spawning lasts
 const SPAWN_POINTS: Array[int] = [2, 2, 3, 3, 3, 4, 4, 4]
 const CAPACITY := 10000
+const CREW_NAMES: Array[String] = ["Mara", "Oskar", "Ines", "Tomas", "Yuki", "Dario", "Leni", "Bram",
+	"Sofi", "Arno", "Kaya", "Emil", "Noor", "Pavel", "Rhea", "Jonas", "Ilse", "Teo", "Vera", "Milo",
+	"Ada", "Rafa", "Greta", "Sami"]
+# Endless mode, past night 8: each night brings ENDLESS_GROWTH more, and an
+# overlord comes every other night.
+const ENDLESS_GROWTH := 900
+const ENDLESS_MAX := 16000
+const SCORE_PER_NIGHT := 500
 const SIM_HZ := 10.0
 const SLICES := 6
 const SPEED := 1.4
@@ -48,14 +56,15 @@ const RALLY_AT := 0.6
 const TYPE_WEIGHT := [0.84, 0.07, 0.05, 0.02, 0.02]
 const TYPE_FEAR := [1.0, 0.4, 1.2, 0.3, 0.8]
 const TYPE_HP := [1, 5, 1, 3, 2]
-const TYPE_SCRAP := [0.15, 0.8, 0.4, 1.5, 0.7]
+const TYPE_SCRAP := [0.1, 0.5, 0.25, 0.9, 0.45]
 const SNIPER_RANGE := 5.0
 const SNIPER_DAMAGE := 4.0
 const SNIPER_CHANCE := 0.08      # per sim step: chance a sniper takes a shot
 const OFFICER_CALM := 0.6        # share of the shock an officer cancels round him
 const SAPPER_DAMAGE := 70.0
 const SAPPER_RADIUS := 1.6
-const DAWN_SCRAP := 80         # paid at dawn, plus 30 per night survived
+const DAWN_SCRAP := 60         # paid at dawn, plus DAWN_SCRAP_PER_NIGHT per night survived
+const DAWN_SCRAP_PER_NIGHT := 20
 const TYPE_FIELD := [0, 1, 0, 0, 2]
 const FIELD_BREAK_MULT := [1.0, 0.25, 0.03]
 const TYPE_DPS := [1.0, 4.0, 0.5, 1.0, 0.0]
@@ -136,10 +145,37 @@ const POWER_USE := {"light": 2, "mg": 2}
 # noise draws NOISE_PER_CACHE more of the wave that night per cache.
 const CACHES_PER_DAY := 4
 const CACHE_SCRAP_MIN := 30
-const CACHE_SCRAP_PER_TILE := 2.0
+const CACHE_SCRAP_PER_TILE := 1.5
 const NOISE_PER_CACHE := 0.08
 # Survivors stranded on the map; the keeper rescues them by walking up to them.
 const SURVIVORS_PER_DAY := 1
+# The day: DAY_HOURS of daylight. Walking costs an hour per TILES_PER_HOUR
+# tiles (the keeper is quick by day); salvaging a wreck or burning a nest
+# costs SITE_HOURS more. Crew can go instead, at a risk.
+const DAY_HOURS := 12.0
+const TILES_PER_HOUR := 16.0
+const DAY_WALK := 12.0                 # tiles per second by day
+const SITE_HOURS := {"wreck": 2.0, "nest": 2.0}
+const NEST_CUT := 0.15                 # each nest burned: this much less of tonight's wave
+const EXPEDITION_RISK := {"cache": 0.1, "wreck": 0.2, "nest": 0.35}
+const EXPEDITION_RISK_PER_TILE := 0.003
+const WRECK_SCRAP := 90
+# Dawn events: one each morning from day 2, a choice with a trade-off.
+# Each option: [label, scrap cost, effect id]. Effects are in _apply_event.
+const EVENTS := {
+	"trader": {"title": "A trader's rover", "text": "A battered rover rolls up to the wall. The trader wants scrap and has things to sell.",
+		"options": [["Buy shells (-60): gun rate +1", 60, "rate"], ["Sell spare parts: +70 scrap, -3 h", 0, "sell_parts"], ["Wave them off", 0, ""]]},
+	"refugees": {"title": "Refugees on the ridge", "text": "A family signals from the ridge. Taking them in means noise and lights on the road.",
+		"options": [["Take them in: +2 crew, +15% aliens tonight", 0, "refugees"], ["Point them to the ship", 0, ""]]},
+	"forecast": {"title": "Weather report", "text": "The beacon's sensors read tonight's weather. A flare into the clouds could change it.",
+		"options": [["Seed the clouds (-40): new weather", 40, "reroll"], ["Leave it", 0, ""]]},
+	"prisoner": {"title": "A wounded scout", "text": "One of their scouts lies by the wall, too hurt to run. It has seen your defences.",
+		"options": [["Finish it: they learn half as much", 0, "silence"], ["Let it crawl home: +2 h of daylight", 0, "release"]]},
+	"map": {"title": "A survivor's map", "text": "Scrawled on a crate: a supply dump out past the ruins. Big, and loud to open.",
+		"options": [["Mark it: a 200 scrap cache", 0, "dump"], ["Ignore it", 0, ""]]},
+	"feast": {"title": "Low spirits", "text": "The crew are tired and scared. A proper meal would help.",
+		"options": [["Hold a feast (-50): crew morale +1", 50, "feast"], ["Not tonight", 0, ""]]},
+}
 # Crew: a gunner mans a gun (fire rate x GUNNER_RATE; dies if the gun falls).
 # Crew who aren't manning a gun repair at night: REPAIR_RATE HP/s each, to the
 # most damaged building.
@@ -151,7 +187,7 @@ const GUNNER_RATE := 1.6
 const WEATHER := {
 	"clear": {"range": 1.0, "light": 1.0, "speed": 1.0, "keeper": 1.0, "guess": 1.0, "sight": 1.0,
 		"text": "Clear night."},
-	"fog": {"range": 0.65, "light": 0.7, "speed": 1.0, "keeper": 1.0, "guess": 2.5, "sight": 0.5,
+	"fog": {"range": 0.65, "light": 0.7, "speed": 1.0, "keeper": 1.0, "guess": 1.5, "sight": 0.5,
 		"text": "Fog: shorter range, dim lights. They see little."},
 	"rain": {"range": 0.9, "light": 0.7, "speed": 0.85, "keeper": 0.9, "guess": 1.0, "sight": 0.8,
 		"text": "Rain: they're slowed, lights dim."},
@@ -214,6 +250,8 @@ const CHEER := 0.25
 const LAST_STAND_AFTER := 40.0          # seconds after the last spawn
 const LAST_STAND_SHARE := 0.03          # ...when this share of the wave is left
 const LAST_STAND_MIN := 15
+const IMPATIENT := 150.0                 # seconds out before holding turns to charging
+const FOG_IMPATIENT := 0.5
 const LAST_STAND_LATEST := 100.0        # ...or this long after the last spawn, however many                     # stance for seeing a building fall or the keeper go down
 # The hive: coordinated behaviour per warband (one per spawn point).
 # Massing: a warband stops at a staging point just outside the reach of your
@@ -222,6 +260,15 @@ const STAGE_MARGIN := 4.0       # tiles outside the defences' reach
 const STAGE_RADIUS := 5.0       # how far from the staging point they gather
 const RUSH_SIZE := 25           # gathered aliens that trigger a charge
 const RUSH_SHARE := 0.15        # ...or this share of the warband's night
+# Regrouping: a warband that loses REGROUP_LOSS in a few seconds (a killbox)
+# pulls back for REGROUP_BACK s out of reach, waits, and comes again together
+# after REGROUP_SECONDS, by whatever way the danger it saw now favours.
+const REGROUP_LOSS := 35.0
+const REGROUP_SECONDS := 16.0
+const REGROUP_BACK := 6.0
+const REGROUP_COOLDOWN := 40.0
+const KILLBOX_RADIUS := 6.0
+const KILLBOX_FEAR := 8.0
 const RUSH_WAIT := 8.0          # seconds after the first arrives before charging anyway
 # Exploit: spawning shifts toward the warbands that are losing fewest.
 const SHIFT_EVERY := 6.0
@@ -299,6 +346,14 @@ var warlord_at := Vector2(-999, -999)   # where the warlord is (off-map: none)
 var _roar_t := 0.0
 var roars := 0
 var misses := 0
+var endless := false               # keep going after the ship lands
+# Trial rule: walls are much tougher but block line of sight, so guns and
+# the keeper can't shoot across them (catapults lob over).
+var solid_walls := false
+const SOLID_WALL_HP := 3.0
+const KEEPER_GUN_RATE := 1.8
+var _wallm := PackedByteArray()          # per cell: 1 where a wall stands
+var _rockm := PackedByteArray()          # per cell: 1 where rock, cliff or ruin blocks the view
 var ability_fx: Array[Dictionary] = []  # {kind, a, b}: drained by the game to animate
 var _warlord_sent := false        # per raider: caution score + 5 (0..10)
 var _replan_next := 0
@@ -331,6 +386,7 @@ var scare_cooldown := 0.0
 var cooldowns := {"flare": 0.0, "charge": 0.0, "fix": 0.0}
 var keeper_hp := KEEPER_HP
 var keeper_down := 0.0            # > 0: seconds until the keeper is back
+var keeper_post := Vector2i(-1, -1)  # a gun or catapult the keeper is manning (or heading to)
 var _flares: Array[Dictionary] = []   # {p, t}
 
 var _spawn_acc := 0.0
@@ -358,7 +414,14 @@ var _intel_share := 0.0
 var caches: Array[Dictionary] = []      # {cell, scrap}
 var stranded: Array[Vector2i] = []       # survivors waiting for rescue
 var crew := 0                            # rescued survivors
-var manned := {}                         # gun cell -> true
+var manned := {}                         # gun or catapult cell -> crew name
+var crew_names: Array[String] = []       # everyone rescued, on a gun or not
+var day_hours := DAY_HOURS               # daylight left
+var sites: Array[Dictionary] = []        # {cell, kind}: wrecks and nests out on the map
+var expeditions: Array[Dictionary] = []  # {name, kind, cell, scrap}: crew sent out by day
+var event := ""                          # this dawn's event, until it's answered
+var nests_burned := 0                    # tonight
+var _no_light_told := false
 var noise := 0                           # caches taken today
 var powered := {}                        # cell -> bool, for lights and MGs
 ## Lines for the player, oldest first. The game shows and clears them.
@@ -425,6 +488,24 @@ func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int, p_water: Array[Vecto
 	_splats.clear()
 	planner = null
 	_alloc()
+	_wallm = PackedByteArray()
+	_wallm.resize(MAP_W * MAP_H)
+	# Natural cover: rock, cliffs, ruins and house walls block sight; water
+	# (and the bridges over it) never does.
+	_rockm = PackedByteArray()
+	_rockm.resize(MAP_W * MAP_H)
+	var wet := {}
+	for c: Vector2i in water:
+		wet[c] = true
+	for b: Array in bridges:
+		for c: Vector2i in b:
+			wet[c] = true
+	for y: int in range(MAP_H):
+		for x: int in range(MAP_W):
+			var c := Vector2i(x, y)
+			var t := grid.get_terrain(c)
+			if not wet.has(c) and (t == TileGrid.Terrain.ROCK or t == TileGrid.Terrain.RUINS or t == TileGrid.Terrain.WALL):
+				_rockm[grid.index_of(c)] = 1
 	for off: Vector2i in [Vector2i(-3, 0), Vector2i(3, 0)]:
 		_place("turret", beacon + off, true)
 	keeper = {"pos": Vector2(beacon + Vector2i(0, 2)), "range": 8.0, "rate": 4.0, "cooldown": 0.0, "target": -1, "best": 1e9}
@@ -433,6 +514,7 @@ func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int, p_water: Array[Vecto
 	keeper_hp = keeper_max_hp()
 	keeper_down = 0.0
 	_keeper_path.clear()
+	keeper_post = Vector2i(-1, -1)
 	phase = "day"
 	night = 1
 	scrap = float(START_SCRAP)
@@ -446,7 +528,13 @@ func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int, p_water: Array[Vecto
 	caches.clear()
 	stranded.clear()
 	crew = 0
+	crew_names.clear()
 	manned.clear()
+	sites.clear()
+	expeditions.clear()
+	event = ""
+	nests_burned = 0
+	day_hours = DAY_HOURS
 	noise = 0
 	_build_flow()
 	_pick_spawn_points()
@@ -455,6 +543,130 @@ func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int, p_water: Array[Vecto
 
 
 ## Dawn: new caches and stranded survivors on open ground away from the beacon.
+## How many come on night `nt`, past the eighth in endless mode too.
+static func wave_size(nt: int) -> int:
+	if nt <= NIGHTS:
+		return WAVE_SIZE[nt - 1]
+	return mini(ENDLESS_MAX, WAVE_SIZE[NIGHTS - 1] + ENDLESS_GROWTH * (nt - NIGHTS))
+
+
+static func is_boss_night(nt: int) -> bool:
+	return nt in BOSS_NIGHTS or (nt > NIGHTS and nt % 2 == 0)
+
+
+## Nights fully held (the one under way doesn't count).
+func nights_held() -> int:
+	return night if phase == "won" else night - 1
+
+
+## A run's score: every kill, plus a bonus for each night held.
+func score() -> int:
+	return kills + SCORE_PER_NIGHT * nights_held()
+
+
+## Goes on past the landing: the ship waits, and the nights keep coming.
+func go_endless() -> void:
+	if phase != "won":
+		return
+	endless = true
+	var pay := DAWN_SCRAP + DAWN_SCRAP_PER_NIGHT * night
+	scrap += pay
+	night += 1
+	phase = "day"
+	_pick_spawn_points()
+	plan_wave()
+	_scatter_finds()
+	messages.append("Endless: the ship waits. +%d scrap." % pay)
+
+
+# --- Saving --------------------------------------------------------------------
+
+## Everything a day needs to pick up where it was: the map is rebuilt from
+## its seed, then this is laid over it by load_state. Days only.
+func save_state() -> Dictionary:
+	var sts: Array = []
+	for c: Vector2i in structures:
+		sts.append([c, String(structures[c]["kind"]), float(structures[c]["hp"])])
+	return {
+		"version": 1, "night": night, "scrap": scrap, "beacon_hp": beacon_hp,
+		"kills": kills, "routs": routs, "endless": endless,
+		"upgrades": upgrades.duplicate(), "structures": sts,
+		"mines": mines.keys(), "manned": manned.duplicate(), "crew": crew, "crew_names": crew_names.duplicate(),
+		"caches": caches.duplicate(true), "stranded": stranded.duplicate(), "noise": noise,
+		"blown": blown.keys(), "keeper_pos": Vector2(keeper["pos"]),
+		"keeper_hp": keeper_hp, "weather": weather,
+		"wave_weights": wave_weights.duplicate(), "wave_reason": wave_reason,
+		"intel": _intel_share, "spawn_points": spawn_points.duplicate(),
+		"temper": _temper.duplicate(), "rng": _rng.state,
+		"known": planner.known, "witnessed": planner.witnessed,
+		"day_hours": day_hours, "sites": sites.duplicate(true), "expeditions": expeditions.duplicate(true),
+		"event": event, "nests_burned": nests_burned, "solid_walls": solid_walls,
+	}
+
+
+## Lays a saved day over a fresh setup() of the same map.
+func load_state(d: Dictionary) -> void:
+	manned.clear()
+	crew = 0
+	for c: Vector2i in structures.keys():
+		_remove_structure_only(c)
+	for k: String in upgrades:
+		upgrades[k] = int(d["upgrades"].get(k, 0))
+	night = int(d["night"])
+	scrap = float(d["scrap"])
+	beacon_hp = int(d["beacon_hp"])
+	kills = int(d["kills"])
+	routs = int(d["routs"])
+	endless = bool(d["endless"])
+	solid_walls = bool(d.get("solid_walls", solid_walls))
+	for e: Array in d["structures"]:
+		_place(e[1], e[0], true)
+		if structures.has(e[0]):
+			structures[e[0]]["hp"] = minf(float(e[2]), float(structures[e[0]]["max_hp"]))
+	mines.clear()
+	for c: Vector2i in d["mines"]:
+		mines[c] = true
+	crew = int(d["crew"])
+	crew_names.assign(d.get("crew_names", []))
+	# Older saves listed manned cells only; newer ones map cell -> name.
+	var saved_manned: Variant = d["manned"]
+	if saved_manned is Dictionary:
+		for c: Vector2i in saved_manned:
+			if structures.has(c):
+				manned[c] = String(saved_manned[c])
+	else:
+		for c: Vector2i in saved_manned:
+			if structures.has(c):
+				manned[c] = _free_crew()
+	caches.assign(d["caches"])
+	stranded.assign(d["stranded"])
+	noise = int(d["noise"])
+	for c: Vector2i in d["blown"]:
+		blown[c] = true
+		grid.set_terrain(c, TileGrid.Terrain.ROCK)
+	keeper["pos"] = Vector2(d["keeper_pos"])
+	_apply_keeper_upgrades()
+	keeper_hp = float(d["keeper_hp"])
+	weather = String(d["weather"])
+	wave_weights.assign(d["wave_weights"])
+	wave_reason = String(d["wave_reason"])
+	_intel_share = float(d["intel"])
+	spawn_points.assign(d["spawn_points"])
+	_temper.assign(d["temper"])
+	_rng.state = int(d["rng"])
+	phase = "day"
+	_terrain_changed()
+	planner.known = PackedFloat32Array(d["known"])
+	planner.witnessed = PackedFloat32Array(d["witnessed"])
+	day_hours = float(d.get("day_hours", DAY_HOURS))
+	sites.assign(d.get("sites", []))
+	expeditions.assign(d.get("expeditions", []))
+	event = String(d.get("event", ""))
+	nests_burned = int(d.get("nests_burned", 0))
+	_recompute_power()
+	structures_changed = true
+
+
 func _scatter_finds() -> void:
 	caches.clear()
 	stranded.clear()
@@ -470,6 +682,36 @@ func _scatter_finds() -> void:
 			caches.append({"cell": c, "scrap": CACHE_SCRAP_MIN + roundi(d * CACHE_SCRAP_PER_TILE)})
 		else:
 			stranded.append(c)
+	_place_sites()
+
+
+## A wreck somewhere out in the open, and from day 2 a nest on the way in
+## from each of the first two spawn points.
+func _place_sites() -> void:
+	sites.clear()
+	expeditions.clear()
+	day_hours = DAY_HOURS
+	_no_light_told = false
+	var tries := 0
+	while tries < 500:
+		tries += 1
+		var c := Vector2i(_rng.randi_range(4, MAP_W - 5), _rng.randi_range(4, MAP_H - 5))
+		var d := TileGrid.distance(c, beacon)
+		if d >= 20 and d <= 45 and grid.get_terrain(c) == TileGrid.Terrain.OPEN and dist[grid.index_of(c)] >= 0:
+			sites.append({"cell": c, "kind": "wreck"})
+			break
+	if night < 2:
+		return
+	for k: int in range(mini(2, spawn_points.size())):
+		# Follow the swarm's way in for a while from the spawn point.
+		var cell := spawn_points[k]
+		for _s: int in range(12):
+			var dv: Vector2 = flows[_field_of(0, 5)][grid.index_of(cell)]
+			if dv == Vector2.ZERO:
+				break
+			cell += Vector2i(dv.round())
+		if grid.get_terrain(cell) == TileGrid.Terrain.OPEN and TileGrid.distance(cell, beacon) > 16:
+			sites.append({"cell": cell, "kind": "nest"})
 
 
 ## The keeper walking onto a cache or up to a survivor (day or night).
@@ -481,12 +723,26 @@ func _check_pickups() -> void:
 			scrap += int(cache["scrap"])
 			noise += 1
 			events.append(["crash", kp])
-			messages.append("+%d scrap (+%d aliens tonight)." % [int(cache["scrap"]), roundi(WAVE_SIZE[night - 1] * NOISE_PER_CACHE)])
+			messages.append("+%d scrap (+%d aliens tonight)." % [int(cache["scrap"]), roundi(wave_size(night) * NOISE_PER_CACHE)])
+	for site: Dictionary in sites.duplicate():
+		if kp.distance_to(Vector2(site["cell"])) < 1.0:
+			var cost: float = SITE_HOURS[site["kind"]]
+			if phase == "day" and day_hours < cost:
+				if not bool(site.get("told", false)):
+					site["told"] = true
+					messages.append("Not enough daylight: it takes %d h." % int(cost))
+				continue
+			if phase == "day":
+				day_hours -= cost
+			sites.erase(site)
+			_site_reward(site["kind"], "You")
 	for c: Vector2i in stranded.duplicate():
 		if kp.distance_to(Vector2(c)) < 1.5:
 			stranded.erase(c)
+			var name := _new_name()
+			crew_names.append(name)
 			crew += 1
-			messages.append("Survivor rescued (crew %d)." % crew)
+			messages.append("%s rescued (crew %d)." % [name, crew])
 
 
 func power_supply() -> int:
@@ -530,20 +786,210 @@ func is_powered(c: Vector2i) -> bool:
 
 ## Crew tool by day: man or unman a gun.
 func toggle_crew(c: Vector2i) -> bool:
-	if not structures.has(c) or not (structures[c]["kind"] in ["turret", "mg"]):
+	if not structures.has(c) or not (structures[c]["kind"] in ["turret", "mg", "catapult"]):
 		return false
 	if manned.has(c):
 		manned.erase(c)
-	elif manned.size() < crew:
-		manned[c] = true
+	elif crew_free() > 0:
+		manned[c] = _free_crew()
 	else:
 		return false
 	return true
 
 
+## A name not yet taken by anyone in the crew.
+func _new_name() -> String:
+	var free: Array[String] = []
+	for nm: String in CREW_NAMES:
+		if not nm in crew_names:
+			free.append(nm)
+	if free.is_empty():
+		return "Crew %d" % (crew_names.size() + 1)
+	return free[(crew_names.size() * 7 + beacon.x) % free.size()]   # not from _rng: keeps the night the same
+
+
+## What a wreck or nest gives, whoever got there.
+func _site_reward(kind: String, who: String) -> void:
+	match kind:
+		"wreck":
+			var open: Array[String] = []
+			for k: String in UPGRADES:
+				if upgrades[k] < int(UPGRADES[k]["max"]):
+					open.append(k)
+			if open.is_empty():
+				scrap += WRECK_SCRAP
+				messages.append("%s salvaged the wreck: +%d scrap." % [who, WRECK_SCRAP])
+			else:
+				var k: String = open[_rng.randi() % open.size()]
+				_free_upgrade(k)
+				messages.append("%s salvaged the wreck: %s." % [who, String(UPGRADES[k]["label"])])
+			events.append(["sell", beacon])
+		"nest":
+			nests_burned += 1
+			messages.append("%s burned a nest: %d%% fewer tonight." % [who, roundi(NEST_CUT * 100.0)])
+			events.append(["boom", beacon])
+
+
+func _free_upgrade(k: String) -> void:
+	var lvl: int = upgrades[k]
+	scrap += float(UPGRADES[k]["cost"][lvl])
+	buy_upgrade(k)
+
+
+## Crew who can be sent or posted: not on a gun, not out.
+func crew_free() -> int:
+	return crew - manned.size() - expeditions.size()
+
+
+## Sends a free crew member to a cache, wreck or nest (by day). They come
+## back, or don't, when the night starts.
+func send_crew(c: Vector2i) -> bool:
+	if phase != "day" or crew_free() <= 0:
+		return false
+	var kind := ""
+	var gain := 0
+	for cache: Dictionary in caches:
+		if cache["cell"] == c:
+			kind = "cache"
+			gain = int(cache["scrap"])
+	for site: Dictionary in sites:
+		if site["cell"] == c:
+			kind = site["kind"]
+	if kind == "":
+		return false
+	for e: Dictionary in expeditions:
+		if e["cell"] == c:
+			return false
+	var who := ""
+	for nm: String in crew_names:
+		if not nm in manned.values() and not _away(nm):
+			who = nm
+			break
+	if who == "":
+		who = _free_crew()
+	expeditions.append({"name": who, "kind": kind, "cell": c, "scrap": gain})
+	messages.append("%s sets out for the %s." % [who, "crates" if kind == "cache" else kind])
+	return true
+
+
+func _away(nm: String) -> bool:
+	for e: Dictionary in expeditions:
+		if e["name"] == nm:
+			return true
+	return false
+
+
+## The chance a crew member doesn't come back from going to c.
+func expedition_risk(kind: String, c: Vector2i) -> float:
+	return clampf(float(EXPEDITION_RISK[kind]) + EXPEDITION_RISK_PER_TILE * TileGrid.distance(c, beacon), 0.0, 0.9)
+
+
+## Nightfall: those sent out come back with what they found, or not at all.
+func _resolve_expeditions() -> void:
+	for e: Dictionary in expeditions:
+		var c: Vector2i = e["cell"]
+		var still := false
+		for cache: Dictionary in caches:
+			still = still or cache["cell"] == c
+		for site: Dictionary in sites:
+			still = still or site["cell"] == c
+		if not still:
+			continue   # the keeper got there first
+		if _rng.randf() < expedition_risk(e["kind"], c):
+			crew_names.erase(e["name"])
+			crew -= 1
+			messages.append("%s didn't come back from the %s." % [e["name"], "crates" if e["kind"] == "cache" else e["kind"]])
+			continue
+		if e["kind"] == "cache":
+			for cache: Dictionary in caches.duplicate():
+				if cache["cell"] == c:
+					caches.erase(cache)
+			scrap += int(e["scrap"])
+			noise += 1
+			messages.append("%s is back with %d scrap." % [e["name"], int(e["scrap"])])
+		else:
+			for site: Dictionary in sites.duplicate():
+				if site["cell"] == c:
+					sites.erase(site)
+			_site_reward(e["kind"], String(e["name"]))
+	expeditions.clear()
+
+
+## Answers this dawn's event with option k. False if it can't be afforded.
+func answer_event(k: int) -> bool:
+	if event == "":
+		return false
+	var opt: Array = EVENTS[event]["options"][k]
+	if scrap < float(opt[1]):
+		return false
+	scrap -= float(opt[1])
+	match String(opt[2]):
+		"rate":
+			if upgrades["rate"] < int(UPGRADES["rate"]["max"]):
+				_free_upgrade("rate")
+			else:
+				scrap += 60
+		"sell_parts":
+			scrap += 70
+			day_hours = maxf(0.0, day_hours - 3.0)
+		"refugees":
+			for _k: int in range(2):
+				crew_names.append(_new_name())
+				crew += 1
+			noise += 2
+		"reroll":
+			var was := weather
+			for _k: int in range(6):
+				_pick_weather()
+				if weather != was:
+					break
+		"silence":
+			for i: int in range(planner.known.size()):
+				planner.known[i] *= 0.5
+			_intel_share *= 0.5
+		"release":
+			day_hours += 2.0
+		"dump":
+			var best := Vector2i(-1, -1)
+			for _k: int in range(400):
+				var c := Vector2i(_rng.randi_range(3, MAP_W - 4), _rng.randi_range(3, MAP_H - 4))
+				if grid.get_terrain(c) == TileGrid.Terrain.OPEN and dist[grid.index_of(c)] >= 0 and TileGrid.distance(c, beacon) > 30:
+					best = c
+					break
+			if best.x >= 0:
+				caches.append({"cell": best, "scrap": 200})
+		"feast":
+			if upgrades["k_morale"] < int(UPGRADES["k_morale"]["max"]):
+				_free_upgrade("k_morale")
+	event = ""
+	return true
+
+
+func _pick_event() -> void:
+	event = ""
+	if night < 2:
+		return
+	var ids: Array = EVENTS.keys()
+	if upgrades["rate"] >= int(UPGRADES["rate"]["max"]):
+		ids.erase("trader")
+	if upgrades["k_morale"] >= int(UPGRADES["k_morale"]["max"]):
+		ids.erase("feast")
+	event = ids[_rng.randi() % ids.size()]
+
+
+## The first of the crew not on a gun (names are made up for old saves).
+func _free_crew() -> String:
+	while crew_names.size() < crew:
+		crew_names.append(_new_name())
+	for nm: String in crew_names:
+		if not nm in manned.values() and not _away(nm):
+			return nm
+	return _new_name()
+
+
 ## Crew not manning a gun patch the most damaged building, a little at a time.
 func _crew_repair(delta: float) -> void:
-	var free := crew - manned.size()
+	var free := crew - manned.size()   # expeditions are back by night
 	if free <= 0:
 		return
 	var worst := Vector2i(-1, -1)
@@ -604,6 +1050,21 @@ func keeper_range() -> float:
 	return (8.0 + upgrades["k_gun"]) * (wx("range") if phase == "night" else 1.0)
 
 
+## The keeper at their post: standing by that gun or catapult, and up.
+func keeper_mans(c: Vector2i) -> bool:
+	return keeper_post == c and keeper_down <= 0.0 and structures.has(c) and Vector2(keeper["pos"]).distance_to(Vector2(c)) < 1.6
+
+
+## Fire rate multiplier for a crewed gun or catapult (crew, the keeper, or both).
+func post_rate(c: Vector2i) -> float:
+	var m := 1.0
+	if manned.has(c):
+		m *= gunner_rate()
+	if keeper_mans(c):
+		m *= KEEPER_GUN_RATE
+	return m
+
+
 func gunner_rate() -> float:
 	return GUNNER_RATE * (1.0 + 0.15 * upgrades["k_morale"])
 
@@ -620,7 +1081,23 @@ func upgrade_cost(what: String) -> int:
 
 
 func _wall_hp() -> float:
-	return float(BUILD["wall"]["hp"]) * (1.0 + 0.5 * upgrades["walls"])
+	return float(BUILD["wall"]["hp"]) * (1.0 + 0.5 * upgrades["walls"]) * (SOLID_WALL_HP if solid_walls else 1.0)
+
+
+## Line of sight from a gun's cell to p: with solid walls, no wall, rock,
+## cliff or ruin on the way (half-tile steps). Water doesn't block.
+func _sight(from: Vector2i, p: Vector2) -> bool:
+	if not solid_walls:
+		return true
+	var a := Vector2(from)
+	var steps := ceili(a.distance_to(p) * 2.0)
+	var end := Vector2i(p.round())
+	for k: int in range(1, steps):
+		var q := a.lerp(p, float(k) / steps)
+		var c := Vector2i(roundi(q.x), roundi(q.y))
+		if c != from and c != end and grid.in_bounds(c) and (_wallm[grid.index_of(c)] == 1 or _rockm[grid.index_of(c)] == 1):
+			return false
+	return true
 
 
 func wx(key: String) -> float:
@@ -700,7 +1177,7 @@ func plan_wave() -> void:
 func wave_counts() -> Array[int]:
 	var out: Array[int] = []
 	for w: float in wave_weights:
-		out.append(roundi(w * WAVE_SIZE[night - 1]))
+		out.append(roundi(w * wave_size(night)))
 	return out
 
 
@@ -835,6 +1312,7 @@ func _place(what: String, c: Vector2i, free: bool = false) -> void:
 	grid.set_terrain(c, TileGrid.Terrain.WALL)
 	structures[c] = {"kind": what, "hp": spec["hp"], "max_hp": spec["hp"]}
 	if what == "wall":
+		_wallm[grid.index_of(c)] = 1
 		structures[c]["hp"] = _wall_hp()
 		structures[c]["max_hp"] = _wall_hp()
 	if what == "turret" or what == "mg":
@@ -889,7 +1367,9 @@ func _remove_structure(c: Vector2i) -> void:
 
 
 func _remove_structure_only(c: Vector2i) -> void:
+	var was: String = structures[c]["kind"] if structures.has(c) else ""
 	structures.erase(c)
+	_wallm[grid.index_of(c)] = 0
 	grid.set_terrain(c, TileGrid.Terrain.OPEN)
 	for t: Dictionary in turrets.duplicate():
 		if t["cell"] == c:
@@ -899,9 +1379,11 @@ func _remove_structure_only(c: Vector2i) -> void:
 			catapults.erase(t)
 	lights.erase(c)
 	if manned.has(c):
+		var who: String = manned[c]
 		manned.erase(c)
+		crew_names.erase(who)
 		crew -= 1
-		messages.append("A gunner was killed (crew %d)." % crew)
+		messages.append("%s was killed at the %s (crew %d)." % [who, "catapult" if was == "catapult" else "gun", crew])
 	_recompute_power()
 	_repath_dirty = true
 	structures_changed = true
@@ -923,7 +1405,7 @@ func _damage_structure(c: Vector2i, amount: float) -> void:
 ## Picks tonight's spawn points: edge cells spread around the map.
 func _pick_spawn_points() -> void:
 	spawn_points.clear()
-	var want: int = SPAWN_POINTS[night - 1]
+	var want: int = SPAWN_POINTS[mini(night, NIGHTS) - 1] + (1 if night > NIGHTS else 0)
 	var tries := 0
 	while spawn_points.size() < want and tries < 500:
 		tries += 1
@@ -951,14 +1433,17 @@ func _start_night() -> void:
 	_seen.clear()
 	warlord_at = Vector2(-999, -999)
 	planner.clear_danger()
-	to_spawn = roundi(WAVE_SIZE[night - 1] * (1.0 + NOISE_PER_CACHE * noise))
+	_resolve_expeditions()
+	event = ""
+	to_spawn = roundi(wave_size(night) * (1.0 + NOISE_PER_CACHE * noise) * (1.0 - NEST_CUT * nests_burned))
+	nests_burned = 0
 	_setup_bands()
 	_spawn_acc = 0.0
 	scare_cooldown = 0.0
 	for k: String in cooldowns:
 		cooldowns[k] = 0.0
 	_flares.clear()
-	messages.append(("Night %d: %d aliens and the OVERLORD." if night in BOSS_NIGHTS else "Night %d: %d aliens.") % [night, to_spawn])
+	messages.append(("Night %d: %d aliens and the OVERLORD." if is_boss_night(night) else "Night %d: %d aliens.") % [night, to_spawn])
 
 
 func _end_night() -> void:
@@ -972,17 +1457,18 @@ func _end_night() -> void:
 	planner.remember(share)
 	planner.clear_danger()
 	survivors = 0
-	if night >= NIGHTS:
+	if night == NIGHTS and not endless:
 		phase = "won"
 		messages.append("The ship has landed! You held all %d nights." % NIGHTS)
 	else:
-		var pay := DAWN_SCRAP + 30 * night
+		var pay := DAWN_SCRAP + DAWN_SCRAP_PER_NIGHT * night
 		scrap += pay
 		night += 1
 		phase = "day"
 		_pick_spawn_points()
 		plan_wave()
 		_scatter_finds()
+		_pick_event()
 		messages.append("Dawn: +%d scrap. %d%% of what they saw got back." % [pay, roundi(share * 100.0)])
 
 
@@ -1002,7 +1488,7 @@ func _spawn_tick(delta: float) -> void:
 			scout[n - 1] = 1
 			caution[n - 1] = 10
 			nerve[n - 1] = 0.5
-	_spawn_acc += float(WAVE_SIZE[night - 1]) / WAVE_SECONDS * delta
+	_spawn_acc += float(wave_size(night)) / WAVE_SECONDS * delta
 	while _spawn_acc >= 1.0 and to_spawn > 0 and n < CAPACITY:
 		_spawn_acc -= 1.0
 		to_spawn -= 1
@@ -1013,7 +1499,7 @@ func _spawn_tick(delta: float) -> void:
 		if not _open(at):
 			at = Vector2(sp)
 		_add_raider(at)
-		if night in BOSS_NIGHTS and not _warlord_sent and to_spawn < WAVE_SIZE[night - 1] / 2 and n < CAPACITY:
+		if is_boss_night(night) and not _warlord_sent and to_spawn < wave_size(night) / 2 and n < CAPACITY:
 			_warlord_sent = true
 			_roar_t = 4.0
 			_add_raider(at)
@@ -1032,7 +1518,7 @@ func _add_raider(at: Vector2) -> void:
 	var roll := _rng.randf()
 	var t := 0
 	var acc := 0.0
-	if night in BOSS_NIGHTS and roll < 0.12:
+	if is_boss_night(night) and roll < 0.12:
 		roll = 2.0   # the warlord's escort: extra brutes
 		t = 1
 	for j: int in range(wave_weights.size()):
@@ -1248,7 +1734,14 @@ func _step(from: int, to: int, dt: float) -> void:
 				if (dist[cx + cy * w] >= 0 and dist[cx + cy * w] <= SCOUT_TURN_BACK) or _night_time - born[i] > 45.0:
 					scout[i] = 2
 		# Massing: wait at the warband's staging point until it charges.
-		if holding[i] != 2 and not fleeing[i] and scout[i] == 0 and fury[i] <= 0.0 and boss[i] == 0 and group[i] < bands.size():
+		if holding[i] == 3 and not fleeing[i] and group[i] < bands.size():
+			# Regrouping: back out of reach, then mill about until the band goes again.
+			if float(bands[group[i]]["regroup"]) > REGROUP_SECONDS - REGROUP_BACK:
+				dir = flee_field[cx + cy * w]
+			else:
+				speed *= 0.15
+				dir = Vector2.from_angle(_rng.randf() * TAU)
+		elif holding[i] < 2 and not fleeing[i] and scout[i] == 0 and fury[i] <= 0.0 and boss[i] == 0 and group[i] < bands.size():
 			var st_d: int = bands[group[i]]["stage"]
 			var here := dist[cx + cy * w]
 			# Only at the staging point itself: anyone who came another way
@@ -1310,13 +1803,13 @@ func _step(from: int, to: int, dt: float) -> void:
 		for s: Dictionary in turrets:
 			var dd: float = np.distance_squared_to(s["pos"])
 			var r: float = s["range"]
-			if dd <= r * r and dd < float(s["best"]):
+			if dd <= r * r and dd < float(s["best"]) and _sight(s["cell"], np):
 				s["best"] = dd
 				s["target"] = i
 		var kd := np.distance_squared_to(kp)
 		if kd < KEEPER_REACH * KEEPER_REACH and not fleeing[i] and keeper_down <= 0.0:
 			keeper_hp -= maxf(TYPE_DPS[t], 0.5) * dt
-		if kd <= kr2 and kd < float(keeper["best"]):
+		if kd <= kr2 and kd < float(keeper["best"]) and _sight(Vector2i(kp.round()), np):
 			keeper["best"] = kd
 			keeper["target"] = i
 		i += 1
@@ -1540,6 +2033,15 @@ func _lookahead(i: int, a: int) -> Vector2i:
 ## v1's rule: the most useful action that keeps the stance in the band, or
 ## failing that the one that lands closest to it.
 func decide(i: int) -> int:
+	var a := _decide(i)
+	# Nobody waits in the dark all night: past its patience (shorter in fog,
+	# where it can't see what it fears) a holding alien stops waiting and edges in the careful way.
+	if a == Act.HOLD and boss[i] == 0 and scout[i] == 0 and _night_time - born[i] > IMPATIENT * (FOG_IMPATIENT if weather == "fog" else 1.0):
+		return Act.CAREFUL
+	return a
+
+
+func _decide(i: int) -> int:
 	var options := evaluate(i)
 	var dam := _dam(i, options)
 	if dam >= 0:
@@ -1704,7 +2206,7 @@ func rebuild_bridge(c: Vector2i) -> bool:
 func _check_last_stand() -> void:
 	if _last_stand or to_spawn > 0 or _night_time - _last_spawn < LAST_STAND_AFTER:
 		return
-	var few := n <= maxi(LAST_STAND_MIN, roundi(WAVE_SIZE[night - 1] * LAST_STAND_SHARE))
+	var few := n <= maxi(LAST_STAND_MIN, roundi(wave_size(night) * LAST_STAND_SHARE))
 	if not few and _night_time - _last_spawn < LAST_STAND_LATEST:
 		return
 	_last_stand = true
@@ -1772,6 +2274,9 @@ func _kill(i: int, push_dir: Vector2 = Vector2.ZERO, blast: float = 1.0) -> void
 	kills += 1
 	if group[i] < bands.size():
 		bands[group[i]]["lost"] = int(bands[group[i]]["lost"]) + 1
+		bands[group[i]]["recent"] = float(bands[group[i]].get("recent", 0.0)) + 1.0
+		bands[group[i]]["where"] = Vector2(bands[group[i]].get("where", Vector2.ZERO)) + pos[i]
+		bands[group[i]]["wn"] = float(bands[group[i]].get("wn", 0.0)) + 1.0
 	scrap += TYPE_SCRAP[kind[i]]
 	if boss[i]:
 		scrap += WARLORD_SCRAP
@@ -1836,7 +2341,7 @@ func _update_catapults(delta: float) -> void:
 		if best < 0:
 			cat["cooldown"] = 0.3
 			continue
-		cat["cooldown"] = 1.0 / (float(spec["rate"]) * (1.0 + 0.3 * upgrades["catapult"]))
+		cat["cooldown"] = 1.0 / (catapult_rate() * post_rate(cat["cell"]))
 		cat["arm"] = 1.0
 		cat["aim"] = (pos[best] - cp).angle()
 		# Lead the target a little along its path.
@@ -1928,7 +2433,7 @@ func _setup_bands() -> void:
 	bands.clear()
 	_shift_t = 0.0
 	for k: int in range(spawn_points.size()):
-		bands.append({"stage": -1, "cell": Vector2i(-1, -1), "gathered": 0, "wait": 0.0, "spawned": 0, "lost": 0, "weight": 1.0})
+		bands.append({"stage": -1, "cell": Vector2i(-1, -1), "gathered": 0, "wait": 0.0, "spawned": 0, "lost": 0, "weight": 1.0, "recent": 0.0, "regroup": 0.0, "cd": 0.0})
 	# Night 1 the swarm is still feeling you out: no massing yet.
 	if night >= 2:
 		_place_stages()
@@ -1979,7 +2484,9 @@ func _place_stages() -> void:
 ## Every frame at night: charge when enough have gathered, or when the
 ## stragglers stop coming; shift spawning toward the warbands losing fewest.
 func _update_bands(delta: float) -> void:
-	var wave := float(WAVE_SIZE[night - 1]) / maxf(1.0, float(bands.size()))
+	var wave := float(wave_size(night)) / maxf(1.0, float(bands.size()))
+	for k: int in range(bands.size()):
+		_update_regroup(k, delta)
 	for k: int in range(bands.size()):
 		var band: Dictionary = bands[k]
 		var g := int(band["gathered"])
@@ -2009,6 +2516,61 @@ func _update_bands(delta: float) -> void:
 		if best >= 0 and lost_total >= 40 and float(bands[best]["weight"]) >= 1.3 and not bool(bands[best].get("told", false)):
 			bands[best]["told"] = true
 			messages.append("The swarm shifts %s." % _side(spawn_points[best]))
+
+
+## Losses in the last few seconds decay; a massacre makes the band pull back
+## (holding 3), and when its time is up it comes again (holding 2).
+func _update_regroup(k: int, delta: float) -> void:
+	var band: Dictionary = bands[k]
+	var fade := exp(-delta / 6.0)
+	band["recent"] = float(band.get("recent", 0.0)) * fade
+	band["where"] = Vector2(band.get("where", Vector2.ZERO)) * fade
+	band["wn"] = float(band.get("wn", 0.0)) * fade
+	band["cd"] = maxf(0.0, float(band.get("cd", 0.0)) - delta)
+	var rg := float(band.get("regroup", 0.0))
+	if rg > 0.0:
+		rg -= delta
+		band["regroup"] = rg
+		if rg <= 0.0:
+			var count := 0
+			for i: int in range(n):
+				if group[i] == k and holding[i] == 3:
+					# Back to thinking for themselves, bold, with the killbox
+					# now in what they know: the routes bend round it.
+					holding[i] = 0
+					courage[i] = maxf(courage[i], 0.8)
+					decide_t[i] = 0.0
+					count += 1
+			if count >= 10:
+				events.append(["roar", Vector2(spawn_points[k])])
+				messages.append("%d come again from the %s, another way!" % [count, _side(spawn_points[k])])
+		return
+	if float(band["recent"]) < REGROUP_LOSS or float(band["cd"]) > 0.0 or _last_stand:
+		return
+	var count := 0
+	for i: int in range(n):
+		if group[i] == k and holding[i] != 3 and not fleeing[i] and fury[i] <= 0.0 and boss[i] == 0 and scout[i] == 0:
+			if holding[i] == 1:
+				band["gathered"] = int(band["gathered"]) - 1
+			holding[i] = 3
+			count += 1
+	band["recent"] = 0.0
+	band["cd"] = REGROUP_COOLDOWN
+	if count >= 10:
+		band["regroup"] = REGROUP_SECONDS
+		# Mark the killbox as known deadly, so the next routes go round it.
+		if float(band.get("wn", 0.0)) > 1.0:
+			var at := Vector2(band["where"]) / float(band["wn"])
+			planner.add_known(at, KILLBOX_RADIUS, KILLBOX_FEAR)
+			band["killbox"] = at
+		band["where"] = Vector2.ZERO
+		band["wn"] = 0.0
+		_repath_dirty = true
+		messages.append("The swarm pulls back from the %s to regroup." % _side(spawn_points[k]))
+	else:
+		for i: int in range(n):
+			if group[i] == k and holding[i] == 3:
+				holding[i] = 0
 
 
 func _charge(k: int) -> void:
@@ -2216,7 +2778,18 @@ func _move_keeper(delta: float) -> void:
 		return
 	var target := Vector2(_keeper_path[0])
 	var p: Vector2 = keeper["pos"]
-	var step: float = 3.0 * (1.0 + 0.2 * upgrades["k_speed"]) * delta * (wx("keeper") if phase == "night" else 1.0)
+	var base := DAY_WALK if phase == "day" else 3.0
+	var step: float = base * (1.0 + 0.2 * upgrades["k_speed"]) * delta * (wx("keeper") if phase == "night" else 1.0)
+	if phase == "day":
+		# By day the keeper is quick, but the daylight runs down as they walk.
+		if day_hours <= 0.0:
+			_keeper_path.clear()
+			if not _no_light_told:
+				_no_light_told = true
+				messages.append("Out of daylight: start the night (Enter).")
+			return
+		step = minf(step, day_hours * TILES_PER_HOUR)
+		day_hours = maxf(0.0, day_hours - step / TILES_PER_HOUR)
 	if p.distance_to(target) <= step:
 		keeper["pos"] = target
 		_keeper_path.pop_front()
@@ -2252,7 +2825,7 @@ func _night_frame(delta: float) -> void:
 			_replan_next = (_replan_next + 1) % flows.size()
 	for s: Dictionary in turrets:
 		if is_powered(s["cell"]):
-			_shoot(s, delta * (gunner_rate() if manned.has(s["cell"]) else 1.0), Color("#ffe27a"))
+			_shoot(s, delta * post_rate(s["cell"]), Color("#ffe27a"))
 	_crew_repair(delta)
 	_update_bands(delta)
 	_check_last_stand()
@@ -2261,7 +2834,7 @@ func _night_frame(delta: float) -> void:
 		_pv_t = 0.0
 		_refresh_pv()
 	_update_keeper(delta)
-	if keeper_down <= 0.0:
+	if keeper_down <= 0.0 and not keeper_mans(keeper_post):
 		_shoot(keeper, delta, Color("#9fd0ff"))
 	_update_catapults(delta)
 	_update_lights(delta)

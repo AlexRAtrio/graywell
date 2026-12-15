@@ -38,7 +38,7 @@ const TOOLS := [
 	["generator", "9", "generator", "Generator", "6 power for floodlights and MG bunkers. Spitters go for these first."],
 	["repair", "7", "repair", "Repair", "Restores a damaged building (price by the cursor). On a blown bridge: rebuild it (60)."],
 	["sell", "8", "sell", "Sell", "Scrap back for a building, scaled by its health. On a bridge: blow it up (20)."],
-	["crew", "0", "crew", "Crew", "Click a gun to man it with a rescued survivor: it fires 60% faster. Crew not on guns repair at night."],
+	["crew", "0", "crew", "Crew", "Click a gun or catapult to post one of your crew there: it fires 60% faster. Click a crate, wreck or nest to send them out (they may not come back). Spare crew repair at night."],
 ]
 const ABILITIES := [
 	["flare", "1", "flare", "Flare", "Lights an area for a few seconds and frightens everyone in it."],
@@ -51,6 +51,14 @@ var game: Node
 var help: PanelContainer
 var overlay: PanelContainer
 var overlay_text: RichTextLabel
+var _overlay_buttons: VBoxContainer
+var menu: PanelContainer
+var _menu_main: VBoxContainer
+var _menu_settings: VBoxContainer
+var _menu_buttons := {}
+var _continue: Button
+var _records: Label
+var _records_panel: PanelContainer
 
 var _theme: Theme
 var _caps: FontVariation
@@ -114,6 +122,8 @@ func _init(p_game: Node) -> void:
 	coach = Coach.new(game, self)
 	root.add_child(coach)
 	_build_title(root)
+	menu = _build_menu()
+	root.add_child(menu)
 	help.move_to_front()
 	overlay.move_to_front()
 
@@ -183,6 +193,9 @@ func _make_theme() -> Theme:
 	bar_bg.bg_color = Color("#050607")
 	t.set_stylebox("background", "ProgressBar", bar_bg)
 	t.set_stylebox("fill", "ProgressBar", UiSkin.gauge_fill(AMBER))
+	t.set_stylebox("slider", "HSlider", UiSkin.slot())
+	t.set_stylebox("grabber_area", "HSlider", UiSkin.gauge_fill(AMBER))
+	t.set_stylebox("grabber_area_highlight", "HSlider", UiSkin.gauge_fill(AMBER.lightened(0.2)))
 	var scroll := StyleBoxFlat.new()
 	scroll.bg_color = BG_DEEP
 	t.set_stylebox("scroll", "VScrollBar", scroll)
@@ -247,6 +260,11 @@ func _build_top(root: Control) -> void:
 	_top["power"] = _label("")
 	_top["crew"] = _label("")
 	row.add_child(_readout([_icon("power"), _top["power"], _icon("crew"), _top["crew"]]))
+	_top["hours"] = _label("", AMBER)
+	_top["hours_box"] = _readout([_icon("sun"), _top["hours"]])
+	_top["hours_box"].tooltip_text = "Daylight left. Walking uses it; building doesn't."
+	_top["hours_box"].mouse_filter = Control.MOUSE_FILTER_PASS
+	row.add_child(_top["hours_box"])
 	_top["weather_icon"] = _icon("moon")
 	_top["weather"] = _label("")
 	row.add_child(_readout([_top["weather_icon"], _top["weather"]]))
@@ -541,8 +559,8 @@ func _refresh_day() -> void:
 	_day.visible = sim.phase == "day" and not help.visible
 	if not _day.visible:
 		return
-	var extra := roundi(HordeSim.WAVE_SIZE[sim.night - 1] * HordeSim.NOISE_PER_CACHE * sim.noise)
-	_day_title.text = "TONIGHT: %d%s" % [HordeSim.WAVE_SIZE[sim.night - 1] + extra, " + OVERLORD" if sim.night in HordeSim.BOSS_NIGHTS else " HOSTILES"]
+	var extra := roundi(HordeSim.wave_size(sim.night) * HordeSim.NOISE_PER_CACHE * sim.noise)
+	_day_title.text = "TONIGHT: %d%s" % [HordeSim.wave_size(sim.night) + extra, " + OVERLORD" if HordeSim.is_boss_night(sim.night) else " HOSTILES"]
 	_day_weather_icon.texture = UiIcons.get_icon(WEATHER_ICON.get(sim.weather, "moon"))
 	_day_weather.text = sim.weather_text()
 	for c: Node in _day_rows.get_children():
@@ -555,8 +573,8 @@ func _refresh_day() -> void:
 		r.add_theme_constant_override("separation", 3)
 		r.add_child(_pawn_icon(j))
 		r.add_child(_label(str(counts[j]), DIM, 9))
-		r.tooltip_text = HordeSim.TYPE_NAMES[j]
-		r.mouse_filter = Control.MOUSE_FILTER_PASS
+		r.set_meta("kind", j)
+		r.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_day_rows.add_child(r)
 	_day_reason.text = sim.wave_reason
 	_day_reason.visible = sim.wave_reason != ""
@@ -622,7 +640,16 @@ func _refresh_tip() -> void:
 	_mind_i = -1
 	var on_map := mouse.y > TOP and mouse.y < H - BOTTOM and not help.visible and not overlay.visible
 	var i: int = game.alien_under_mouse() if on_map else -1
-	if i >= 0:
+	# Hovering a row of the Tonight panel: what that kind of alien is.
+	var row_kind := -1
+	if _day.visible and not overlay.visible:
+		for r: Control in _day_rows.get_children():
+			if not r.is_queued_for_deletion() and r.get_global_rect().grow(1.0).has_point(mouse):
+				row_kind = int(r.get_meta("kind"))
+	if row_kind >= 0:
+		title = ALIEN_NAMES[row_kind]
+		text = "Health %d\n%s" % [HordeSim.TYPE_HP[row_kind], ALIEN_BLURBS[row_kind]]
+	elif i >= 0:
 		_mind_i = i
 		var k: int = sim.kind[i]
 		title = "OVERLORD" if sim.boss[i] != 0 else ALIEN_NAMES[k]
@@ -643,7 +670,7 @@ func _refresh_tip() -> void:
 		var lines: Array[String] = ["Health %d/%d" % [ceili(float(st["hp"])), int(st["max_hp"])]]
 		var gun: Dictionary = sim.turret_at(c)
 		if not gun.is_empty():
-			lines.append("Range %.1f   %.1f shots/s" % [float(gun["range"]), float(gun["rate"]) * (HordeSim.GUNNER_RATE if sim.manned.has(c) else 1.0)])
+			lines.append("Range %.1f   %.1f shots/s" % [float(gun["range"]), float(gun["rate"]) * sim.post_rate(c)])
 			lines.append("Kills %d" % int(gun.get("kills", 0)))
 		elif kind == "catapult":
 			lines.append("Range %d-%d   boulder every %.1f s" % [int(HordeSim.BUILD["catapult"]["min_range"]), int(HordeSim.BUILD["catapult"]["range"]), 1.0 / sim.catapult_rate()])
@@ -654,7 +681,11 @@ func _refresh_tip() -> void:
 		if HordeSim.POWER_USE.has(kind):
 			lines.append("Powered" if sim.is_powered(c) else "NO POWER: build a generator")
 		if sim.manned.has(c):
-			lines.append("Manned by crew")
+			lines.append("Crewed by %s" % String(sim.manned[c]))
+		if sim.keeper_mans(c):
+			lines.append("The keeper is on it")
+		elif not gun.is_empty() or kind == "catapult":
+			lines.append("Right-click: keeper mans it")
 		if c == sim.marked:
 			lines.append("The swarm remembers this one")
 		text = "\n".join(lines)
@@ -815,6 +846,13 @@ func _build_title(root: Control) -> void:
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_title_box.add_child(sub)
 	_title_box.add_child(Control.new())
+	_continue = Button.new()
+	_continue.focus_mode = Control.FOCUS_NONE
+	_continue.add_theme_color_override("font_color", AMBER)
+	_continue.pressed.connect(func() -> void:
+		game._sfx.play("click")
+		game.load_game(Profile.latest_save()))
+	_title_box.add_child(_continue)
 	_title_box.add_child(_header("SELECT MAP"))
 	var maps := HBoxContainer.new()
 	maps.add_theme_constant_override("separation", 4)
@@ -830,7 +868,8 @@ func _build_title(root: Control) -> void:
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.pressed.connect(func() -> void:
 			map_choice = k
-			_map_blurb.text = game.MAPS[k]["blurb"])
+			_map_blurb.text = game.MAPS[k]["blurb"]
+			_refresh_records())
 		maps.add_child(b)
 	_title_box.add_child(maps)
 	_map_blurb = _label(game.MAPS[map_choice]["blurb"], DIM, 9)
@@ -851,11 +890,25 @@ func _build_title(root: Control) -> void:
 		help.visible = true
 		help.move_to_front())
 	_title_box.add_child(manual)
+	# Past runs and bests, on the right.
+	var rec := PanelContainer.new()
+	_records_panel = rec
+	rec.position = Vector2(452, 70)
+	rec.custom_minimum_size = Vector2(176, 0)
+	title_screen.add_child(rec)
+	var rv := VBoxContainer.new()
+	rv.add_theme_constant_override("separation", 4)
+	rec.add_child(rv)
+	rv.add_child(_header("RECORDS"))
+	_records = _label("", TEXT, 9)
+	_records.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_records.custom_minimum_size = Vector2(164, 0)
+	rv.add_child(_records)
 	# The lore slides.
 	_lore_box = PanelContainer.new()
-	_lore_box.add_theme_stylebox_override("panel", _box(Color(BG_DEEP, 0.0), Color(0, 0, 0, 0), 0))
-	_lore_box.position = Vector2(150, 90)
-	_lore_box.custom_minimum_size = Vector2(340, 0)
+	_lore_box.add_theme_stylebox_override("panel", _box(BG, EDGE, 12))
+	_lore_box.position = Vector2(140, 80)
+	_lore_box.custom_minimum_size = Vector2(360, 0)
 	var lv := VBoxContainer.new()
 	lv.add_theme_constant_override("separation", 10)
 	_lore_box.add_child(lv)
@@ -893,17 +946,43 @@ var _map_blurb: Label
 func show_title() -> void:
 	title_screen.visible = true
 	_title_box.visible = true
+	_records_panel.visible = true
+	var f := Profile.latest_save()
+	_continue.visible = f != ""
+	if f != "":
+		var d := Profile.read_save(f)
+		_continue.text = "Continue: %s, day %d" % [String(game.MAPS[int(d["map"])]["name"]), int(d["sim"]["night"])]
+	_refresh_records()
 	_lore_box.visible = false
 	overlay.visible = false
 
 
+## Bests on the chosen map and the last few runs anywhere.
+func _refresh_records() -> void:
+	var name: String = game.MAPS[map_choice]["name"]
+	var best := Profile.best(name)
+	var lines: Array[String] = []
+	if best.is_empty():
+		lines.append("No runs on %s yet." % name)
+	else:
+		lines.append("Best on %s:\n %d nights, score %d%s" % [name, int(best["nights"]), int(best["score"]), " (endless)" if best.get("endless", false) else ""])
+	var runs := Profile.list_runs()
+	if not runs.is_empty():
+		lines.append("\nLast runs:")
+		for r: Dictionary in runs.slice(0, 6):
+			var nn := int(r["nights"])
+			var mark := "landed" if r.get("won", false) and not r.get("endless", false) else "%d night%s" % [nn, "" if nn == 1 else "s"]
+			lines.append(" %s  %s  %d" % [String(r["map"]).get_slice(" ", 0), mark, int(r["score"])])
+	_records.text = "\n".join(lines)
+
+
 func _start_lore() -> void:
 	game._sfx.play("click")
-	if game.map_index != map_choice:
-		game.map_index = map_choice
-		game._new_game()
+	game.map_index = map_choice
+	game._new_game()
 	_lore_i = -1
 	_title_box.visible = false
+	_records_panel.visible = false
 	_lore_box.visible = true
 	_next_lore()
 
@@ -925,6 +1004,10 @@ func _build_overlay() -> PanelContainer:
 	var panel := PanelContainer.new()
 	panel.add_theme_stylebox_override("panel", _box(Color(BG_DEEP, 0.97), AMBER, 14))
 	panel.custom_minimum_size = Vector2(320, 0)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 10)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(col)
 	overlay_text = RichTextLabel.new()
 	overlay_text.bbcode_enabled = true
 	overlay_text.fit_content = true
@@ -933,22 +1016,184 @@ func _build_overlay() -> PanelContainer:
 	overlay_text.add_theme_font_size_override("normal_font_size", 10)
 	overlay_text.add_theme_font_size_override("bold_font_size", 10)
 	overlay_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel.add_child(overlay_text)
+	col.add_child(overlay_text)
+	_overlay_buttons = VBoxContainer.new()
+	_overlay_buttons.alignment = BoxContainer.ALIGNMENT_CENTER
+	_overlay_buttons.add_theme_constant_override("separation", 3)
+	col.add_child(_overlay_buttons)
 	panel.visible = false
+	# With no buttons, a click anywhere closes it.
 	panel.gui_input.connect(func(e: InputEvent) -> void:
-		if e is InputEventMouseButton and e.pressed:
-			panel.visible = false
-			if game.sim.phase == "won" or game.sim.phase == "lost":
-				game._new_game())
+		if e is InputEventMouseButton and e.pressed and _overlay_buttons.get_child_count() == 0:
+			panel.visible = false)
 	return panel
 
 
-func show_overlay(bbcode: String) -> void:
+## A message in the middle of the screen; `buttons` is [[label, Callable], ...].
+func show_overlay(bbcode: String, buttons: Array = [], _card: bool = false) -> void:
 	overlay_text.text = "[center]%s[/center]" % bbcode
+	for c: Node in _overlay_buttons.get_children():
+		_overlay_buttons.remove_child(c)
+		c.queue_free()
+	for spec: Array in buttons:
+		var b := Button.new()
+		b.text = spec[0]
+		b.focus_mode = Control.FOCUS_NONE
+		var act: Callable = spec[1]
+		b.pressed.connect(func() -> void:
+			game._sfx.play("click")
+			overlay.visible = false
+			act.call())
+		_overlay_buttons.add_child(b)
+	_overlay_buttons.visible = not buttons.is_empty()
 	overlay.visible = true
 	help.visible = false
 	overlay.reset_size()
 	overlay.position = ((Vector2(W, H) - overlay.size) / 2.0).round()
+
+
+# --- Pause menu and settings ----------------------------------------------------
+
+## True while something covers the game and the night should wait.
+func blocking() -> bool:
+	return help.visible or overlay.visible or title_screen.visible or menu.visible or coach.is_open()
+
+
+func toggle_menu() -> void:
+	if help.visible:
+		help.visible = false
+		return
+	menu.visible = not menu.visible
+	if menu.visible:
+		_show_menu_page(false)
+		menu.move_to_front()
+
+
+func _build_menu() -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _box(BG, AMBER, 10))
+	panel.visible = false
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 4)
+	panel.add_child(col)
+	_menu_main = VBoxContainer.new()
+	_menu_main.add_theme_constant_override("separation", 4)
+	col.add_child(_menu_main)
+	_menu_main.add_child(_header("PAUSED"))
+	var items := [
+		["resume", "Resume", func() -> void: menu.visible = false],
+		["save", "Save game", func() -> void:
+			if game.save_game(Profile.SAVE):
+				game._say("Game saved.")
+				menu.visible = false],
+		["load", "Load saved game", func() -> void: game.load_game(Profile.SAVE)],
+		["dawn", "Back to this dawn", func() -> void: game.load_game(Profile.AUTO)],
+		["settings", "Settings", func() -> void: _show_menu_page(true)],
+		["manual", "Manual", func() -> void:
+			menu.visible = false
+			toggle_help()],
+		["restart", "Restart map", func() -> void: game.restart()],
+		["title", "Quit to title", func() -> void: game.quit_to_title()],
+		["quit", "Quit game", func() -> void: game.get_tree().quit()],
+	]
+	for it: Array in items:
+		var b := Button.new()
+		b.text = it[1]
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(150, 0)
+		var act: Callable = it[2]
+		b.pressed.connect(func() -> void:
+			game._sfx.play("click")
+			act.call())
+		_menu_main.add_child(b)
+		_menu_buttons[it[0]] = b
+	_menu_buttons["quit"].visible = not OS.has_feature("web")
+	# Settings page.
+	_menu_settings = VBoxContainer.new()
+	_menu_settings.add_theme_constant_override("separation", 5)
+	col.add_child(_menu_settings)
+	_menu_settings.add_child(_header("SETTINGS"))
+	for pair: Array in [["sfx", "Sound"], ["music", "Music"]]:
+		var row := HBoxContainer.new()
+		row.add_child(_fixed_label(pair[1], 46))
+		var sl := HSlider.new()
+		sl.min_value = 0.0
+		sl.max_value = 1.0
+		sl.step = 0.05
+		sl.value = float(Profile.setting(pair[0]))
+		sl.custom_minimum_size = Vector2(110, 12)
+		sl.focus_mode = Control.FOCUS_NONE
+		sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		var key: String = pair[0]
+		sl.value_changed.connect(func(v: float) -> void: Profile.set_setting(key, v))
+		row.add_child(sl)
+		_menu_settings.add_child(row)
+	var sp := HBoxContainer.new()
+	sp.add_theme_constant_override("separation", 2)
+	sp.add_child(_fixed_label("Speed", 46))
+	var group := ButtonGroup.new()
+	for v: int in [1, 2, 4]:
+		var b := Button.new()
+		b.text = "%dx" % v
+		b.toggle_mode = true
+		b.button_group = group
+		b.focus_mode = Control.FOCUS_NONE
+		b.button_pressed = int(Profile.setting("speed")) == v
+		b.tooltip_text = "Night speed at the start of each game"
+		b.pressed.connect(func() -> void:
+			Profile.set_setting("speed", v)
+			game._speed = v
+			refresh())
+		sp.add_child(b)
+	_menu_settings.add_child(sp)
+	for spec: Array in [["shake", "Screen shake"], ["tips", "Tips"], ["solid_walls", "Solid walls*"]]:
+		var row := HBoxContainer.new()
+		row.add_child(_fixed_label(spec[1], 78))
+		var b := Button.new()
+		b.toggle_mode = true
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(36, 0)
+		b.button_pressed = coach.enabled if spec[0] == "tips" else bool(Profile.setting(spec[0]))
+		if spec[0] == "solid_walls":
+			b.tooltip_text = "Trial rule: walls are 3x tougher but guns can't shoot across them. Takes effect on a new game."
+		b.text = "On" if b.button_pressed else "Off"
+		var key: String = spec[0]
+		b.toggled.connect(func(on: bool) -> void:
+			b.text = "On" if on else "Off"
+			if key != "tips":
+				Profile.set_setting(key, on)
+			elif on:
+				coach.reset()
+			else:
+				coach.enabled = false
+				coach._save())
+		row.add_child(b)
+		_menu_settings.add_child(row)
+	var back := Button.new()
+	back.text = "Back"
+	back.focus_mode = Control.FOCUS_NONE
+	back.pressed.connect(func() -> void: _show_menu_page(false))
+	_menu_settings.add_child(back)
+	return panel
+
+
+func _fixed_label(text: String, w: float) -> Label:
+	var l := _label(text, DIM, 9)
+	l.custom_minimum_size = Vector2(w, 0)
+	return l
+
+
+func _show_menu_page(settings: bool) -> void:
+	_menu_main.visible = not settings
+	_menu_settings.visible = settings
+	var day: bool = game.sim.phase == "day"
+	var save_btn: Button = _menu_buttons["save"]
+	save_btn.disabled = not day
+	save_btn.tooltip_text = "" if day else "Saves by day only (each dawn saves itself)"
+	_menu_buttons["load"].disabled = not Profile.has_save(Profile.SAVE)
+	_menu_buttons["dawn"].disabled = not Profile.has_save(Profile.AUTO)
+	menu.reset_size()
+	menu.position = ((Vector2(W, H) - menu.size) / 2.0).round()
 
 
 # --- Where things are, for the tips ------------------------------------------
@@ -1013,18 +1258,26 @@ func tick(delta: float) -> void:
 	_beacon_bar.value = maxi(0, sim.beacon_hp)
 	_top["beacon"].text = str(maxi(0, sim.beacon_hp))
 	var left := HordeSim.NIGHTS - sim.night + (0 if sim.phase == "night" else 1)
-	_top["night"].text = "NIGHT %d/%d" % [sim.night, HordeSim.NIGHTS]
-	_top["night"].tooltip_text = "The ship lands in %d night%s" % [left, "" if left == 1 else "s"]
+	if sim.endless:
+		_top["night"].text = "NIGHT %d  ENDLESS" % sim.night
+		_top["night"].tooltip_text = "Score %d: kills, plus %d a night held" % [sim.score(), HordeSim.SCORE_PER_NIGHT]
+	else:
+		_top["night"].text = "NIGHT %d/%d" % [sim.night, HordeSim.NIGHTS]
+		_top["night"].tooltip_text = "The ship lands in %d night%s" % [left, "" if left == 1 else "s"]
 	_top["scrap"].text = str(floori(sim.scrap))
 	var use := sim.power_use()
 	var supply := sim.power_supply()
 	_top["power"].text = "%d/%d" % [use, supply]
 	_top["power"].add_theme_color_override("font_color", RED if use > supply else TEXT)
-	_top["crew"].text = "%d" % sim.crew if sim.manned.is_empty() else "%d (%d on guns)" % [sim.crew, sim.manned.size()]
+	var busy := sim.manned.size() + sim.expeditions.size()
+	_top["crew"].text = "%d" % sim.crew if busy == 0 else "%d (%d free)" % [sim.crew, sim.crew_free()]
 	_top["weather_icon"].texture = UiIcons.get_icon(WEATHER_ICON.get(sim.weather, "moon"))
 	_top["weather"].text = String(sim.weather).capitalize() + ("" if sim.phase == "night" else " tonight")
 	var night := sim.phase == "night"
 	_night_group.visible = night
+	_top["hours_box"].visible = sim.phase == "day"
+	_top["hours"].text = "%.1f h" % sim.day_hours
+	_top["hours"].add_theme_color_override("font_color", RED if sim.day_hours < 1.0 else AMBER)
 	if night:
 		_top["aliens"].text = "%d" % sim.n + ("  +%d" % sim.to_spawn if sim.to_spawn > 0 else "")
 		_top["kills"].text = str(sim.kills)
@@ -1062,18 +1315,18 @@ func _hint_text() -> String:
 			if game._paused:
 				return "Paused (Space)"
 			return "Left-click: %s · right-click: move" % game.ability
-	return "N: new game"
+	return "Esc: menu"
 
 
 const MANUAL := {
-	"The goal": "A rescue ship lands after the [b]eighth night[/b], guided by your beacon. Each night the swarm walks in from the map edges and heads for the beacon. Every alien that touches it takes 1 of its 100 HP; at 0 you lose.\n\nBy day time is stopped: build, scavenge and buy upgrades, then start the night (Enter).",
-	"Building": "Pick a tool from the bar (keys 1-0) and left-click the map. Hold and drag to build a line.\n\n[b]Wall[/b] (2): blocks the way. The swarm walks round, or breaks through if the detour is long.\n[b]Gun pit[/b] (40): shoots anything in its circle.\n[b]Catapult[/b] (60): lobs a boulder into the thickest crowd far away; can't hit close.\n[b]MG bunker[/b] (70): a hail of fire at short range. Needs power.\n[b]Floodlight[/b] (40): lights the ground. Guns always hit in its light, and aliens in it keep getting frightened. Needs power.\n[b]Mine[/b] (15): hidden, blows up the first alien on it.\n[b]Generator[/b] (60): +6 power.\n[b]Repair[/b] and [b]Sell[/b]: fix a damaged building, or get scrap back.\n\nThe [color=#ff9a80]red line[/color] shows the route tonight's swarm will take. It bends as you build: lead it past your guns.",
+	"The goal": "A rescue ship lands after the [b]eighth night[/b], guided by your beacon. Each night the swarm walks in from the map edges and heads for the beacon. Every alien that touches it takes 1 of its 100 HP; at 0 you lose.\n\nBy day time is stopped: build, scavenge and buy upgrades, then start the night (Enter).\n\n[b]Saving:[/b] each dawn saves itself; Esc opens the menu to save, load or go back to this dawn. [b]Endless:[/b] after the landing you can keep going. The nights grow and an overlord comes every other night. Score is kills plus 500 a night held.",
+	"Building": "Pick a tool from the bar (keys 1-0) and left-click the map. Hold and drag to build a line.\n\n[b]Wall[/b] (2): blocks the way. The swarm walks round, or breaks through if the detour is long.\n[b]Gun pit[/b] (40): shoots anything in its circle.\n[b]Catapult[/b] (60): lobs a boulder into the thickest crowd far away; can't hit close.\n[b]MG bunker[/b] (70): a hail of fire at short range. Needs power.\n[b]Floodlight[/b] (40): lights the ground. Guns always hit in its light, and aliens in it keep getting frightened. Needs power.\n[b]Mine[/b] (15): hidden, blows up the first alien on it.\n[b]Generator[/b] (60): +6 power.\n[b]Repair[/b] and [b]Sell[/b]: fix a damaged building, or get scrap back.\n\nThe [color=#ff9a80]red line[/color] shows the route tonight's swarm will take. It bends as you build: lead it past your guns.\n\n[b]Solid walls[/b] (trial rule, on by default, in Settings): walls are 3x tougher, but guns and the keeper can't shoot across them, nor across rock, cliffs or ruins. Catapults lob over; water doesn't block.",
 	"Power": "The beacon gives 4 power, each generator 6. Floodlights and MG bunkers use 2 each. When you use more than you have, the ones furthest from the beacon go dark (red ! over them) and do nothing. Spitters go for generators first.",
 	"Light and aim": "In the dark your guns hit about 7 shots in 10. Inside a floodlight, a flare or the beacon's glow they hit every time. Catapults lob into a flare's glow before anywhere else, so a flare is how you say [i]shoot here[/i].",
-	"Keeper and crew": "Your keeper (blue) shoots on their own. Right-click to walk them somewhere. At night, keys 1-3 choose an ability and left-click uses it:\n[b]Flare[/b]: lights an area and frightens everyone in it.\n[b]Charge[/b]: a dash that bowls aliens over.\n[b]Fix[/b]: repairs buildings round the keeper.\nIf the keeper's health runs out they go down for 8 s.\n\n[b]Scavenging:[/b] by day, crates of scrap (brown) and stranded survivors (blue, waving) appear. Walk the keeper over them. Crates are noisy: more aliens come that night.\n[b]Crew:[/b] each survivor is crew. The Crew tool (0) on a gun mans it: it fires 60% faster, but the gunner dies if the gun falls. Spare crew repair at night.",
+	"Keeper and crew": "Your keeper (blue) shoots on their own. Right-click to walk them somewhere; right-click a gun or catapult to man it (it fires 80% faster while they stand by it, instead of their rifle). At night, keys 1-3 choose an ability and left-click uses it:\n[b]Flare[/b]: lights an area and frightens everyone in it.\n[b]Charge[/b]: a dash that bowls aliens over.\n[b]Fix[/b]: repairs buildings round the keeper.\nIf the keeper's health runs out they go down for 8 s.\n\n[b]The day[/b] has 12 hours of daylight. Building is free, but walking uses daylight (the keeper is quick by day). Out on the map: crates of scrap (noisy: more aliens that night), stranded survivors (blue, waving), a [b]wreck[/b] (2 h to salvage: a free upgrade) and from day 2 [b]nests[/b] (2 h to burn: 15% fewer aliens tonight). Each dawn brings an event with a choice.\n[b]Crew:[/b] each survivor is crew. Each has a name. The Crew tool (0) on a gun or catapult posts one there: it fires 60% faster, but they die if it falls. On a crate, wreck or nest it sends one out instead: no daylight used, but they may not come back (the risk shows by the cursor). Spare crew repair at night.",
 	"Upgrades": "Bought by day in the Tonight panel.\n[b]Defences:[/b] gun range, fire rate, wall health, catapult reload.\n[b]Keeper and crew:[/b] rifle (faster, further), boots (speed), armour (health), crew morale (gunners and repairs faster).",
 	"The swarm": "[color=#b8c98f]Drone[/color]: the mass. Weak, scared easily.\n[color=#a07cc0]Crusher[/color]: armoured, smashes walls.\n[color=#d8e03a]Spitter[/color]: spits at buildings from 5 tiles, generators first.\n[color=#e0409a]Overseer[/color]: steadies the aliens round it. Kill it first.\n[color=#ff9a2a]Bloater[/color]: from night 2, bursts against walls.\n[color=#e8e08a]Scouts[/color] (pale yellow) run ahead to find your guns and go home to report.\n\n[color=#e0553a]The OVERLORD[/color] comes on nights 4 and 8: huge, never panics, tears through walls, and roars every 14 s so the swarm round it stops running and charges. Kill it and the swarm breaks.",
 	"How they think": "Every alien has a [b]nerve[/b] (how safe it feels) and a comfort zone. About once a second it weighs four moves: push on, take the careful route, hold back in the dark, or charge, and picks the most useful one that keeps it as safe as it likes. Danger it knows about, light and losses shake it; darkness, numbers, and seeing a building fall steady it. Point at an alien at night to see this.\n\nThe swarm [b]learns[/b]: it guesses where your guns are from where it dies, and those who get away tell the rest (red on the map by day). Old knowledge fades, so moving guns fools it. Each night it is bolder, and it changes its makeup to answer your defences.\n\nFrom night 2 warbands [b]mass[/b] out of range and charge together, and one may feint. From night 3 it won't trickle into a spot where it keeps dying: it waits at the edge for a crowd and rushes it, or goes round. A slaughter can make survivors [color=#e07a6a]furious[/color] instead of afraid.",
 	"Weather and bridges": "Each night has weather, shown in the top bar.\n[b]Fog[/b]: your guns reach a third less and lights dim, but the swarm sees little and guesses badly.\n[b]Rain[/b]: the swarm is slowed and lights dim.\n[b]Snow[/b]: everyone is slowed and the river freezes, so it can be crossed anywhere.\n\n[b]B[/b] over a bridge blows it up (20 scrap): whatever is on it drowns. Rebuild it by day with Repair (60).",
-	"Controls": "[b]WASD[/b] or arrows: move the camera. Mouse wheel: zoom. Middle-drag: pan.\n[b]1-0[/b]: tools by day, abilities (1-3) at night.\n[b]Enter[/b]: start the night.  [b]Space[/b]: pause.  [b]F[/b]: speed 1-2-4-8x.\n[b]B[/b]: blow the bridge under the cursor.\n[b]L[/b]: message log.  [b]H[/b]: this manual.  [b]N[/b]: new game.",
+	"Controls": "[b]WASD[/b] or arrows: move the camera. Mouse wheel: zoom. Middle-drag: pan.\n[b]1-0[/b]: tools by day, abilities (1-3) at night.\n[b]Enter[/b]: start the night.  [b]Space[/b]: pause.  [b]F[/b]: speed 1-2-4-8x.\n[b]B[/b]: blow the bridge under the cursor.\n[b]L[/b]: message log.  [b]H[/b]: this manual.  [b]Esc[/b]: menu (save, load, settings, restart).  [b]F11[/b]: fullscreen on/off.",
 }

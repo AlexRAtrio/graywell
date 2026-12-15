@@ -219,6 +219,19 @@ func add_threat_area(center: Vector2, radius: float, amount: float) -> void:
 				witnessed[grid.index_of(q)] += add
 
 
+## Danger the horde now knows for sure (a killbox it just ran into): goes
+## straight into what's remembered, not just tonight's live danger.
+func add_known(center: Vector2, radius: float, amount: float, cap: float = 8.0) -> void:
+	var r := ceili(radius)
+	var c := Vector2i(center.round())
+	for dy: int in range(-r, r + 1):
+		for dx: int in range(-r, r + 1):
+			var q := c + Vector2i(dx, dy)
+			if grid.in_bounds(q) and Vector2(q).distance_to(center) <= radius:
+				var k := grid.index_of(q)
+				known[k] = minf(cap, known[k] + amount * (1.0 - Vector2(q).distance_to(center) / (radius + 1.0)))
+
+
 ## End of a night: survivors pass on a share (0..1) of what was witnessed.
 ## Older knowledge halves each night, so a changed defence is learned anew.
 func remember(share: float, cap: float = 8.0) -> void:

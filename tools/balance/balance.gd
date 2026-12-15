@@ -17,6 +17,8 @@ const DT := 1.0 / 60.0
 const MAX_NIGHT_SECONDS := 600.0
 
 var _trace := false
+var _force_wx := ""
+var _solid := false
 var _wx_was := ""
 var _last_d := PackedInt32Array()
 var _why := {}
@@ -30,6 +32,8 @@ func _initialize() -> void:
 			args[kv[0]] = kv[1]
 	var nights := int(args["nights"])
 	_trace = args.get("trace", "0") == "1"
+	_force_wx = args.get("weather", "")
+	_solid = args.get("solid", "0") == "1"
 	_map = args.get("map", "plateau")
 	for bot: String in String(args["bots"]).split(","):
 		for seed: int in range(int(args["seeds"])):
@@ -44,6 +48,7 @@ func _campaign(bot: String, seed: int, nights: int) -> void:
 	else:
 		map.generate(HordeSim.MAP_W, HordeSim.MAP_H, 11)
 	var sim := HordeSim.new()
+	sim.solid_walls = _solid
 	sim.setup(map.grid, map.beacon, 1000 + seed, map.water_cells, map.bridge_cells)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed
@@ -55,6 +60,8 @@ func _campaign(bot: String, seed: int, nights: int) -> void:
 		var built := sim.structures.size()
 		var k0 := sim.kills
 		var r0 := sim.routs
+		if _force_wx != "":
+			sim.weather = _force_wx
 		sim._start_night()
 		var t := 0.0
 		_wx_was = sim.weather

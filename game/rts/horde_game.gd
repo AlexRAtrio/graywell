@@ -68,6 +68,8 @@ var _sfx: Node
 var _shake := 0.0
 var sim: HordeSim
 var _last_phase := ""
+var _sim_seed := 0
+var _recorded := false
 
 
 func _ready() -> void:
@@ -84,6 +86,7 @@ func _ready() -> void:
 	camera = Camera2D.new()
 	add_child(camera)
 	camera.make_current()
+	Profile.apply_audio()
 	_sfx = SfxScript.new()
 	add_child(_sfx)
 	_music = MusicScript.new()
@@ -93,7 +96,8 @@ func _ready() -> void:
 	hud.show_title()
 
 
-func _new_game() -> void:
+## A fresh run on the current map; `seed` replays a saved one.
+func _new_game(seed: int = -1) -> void:
 	if map != null:
 		map.queue_free()
 		remove_child(_fx)
@@ -103,7 +107,14 @@ func _new_game() -> void:
 	move_child(map, 0)
 	map.call(MAPS[map_index]["gen"], Sim.MAP_W, Sim.MAP_H, int(MAPS[map_index]["seed"]))
 	sim = Sim.new()
-	sim.setup(map.grid, map.beacon, _rng.randi(), map.water_cells, map.bridge_cells)
+	_sim_seed = seed if seed >= 0 else _rng.randi()
+	sim.solid_walls = bool(Profile.setting("solid_walls"))
+	sim.setup(map.grid, map.beacon, _sim_seed, map.water_cells, map.bridge_cells)
+	_speed = int(Profile.setting("speed"))
+	_paused = false
+	_recorded = false
+	_anims.clear()
+	_shake = 0.0
 	map.structures = sim.structures
 	if c_t.size() == CORPSE_MAX:
 		c_t.fill(-1.0)
@@ -256,11 +267,12 @@ func _upload_corpses() -> void:
 func _process(delta: float) -> void:
 	_pan_with_keys(delta)
 	map.time += delta
-	if sim.phase == "night" and not _paused and not hud.help.visible and not hud.overlay.visible and not hud.title_screen.visible and not hud.coach.is_open():
+	if sim.phase == "night" and not _paused and not hud.blocking():
 		for _r: int in range(_speed):
 			sim._night_frame(delta)
 			_update_corpses(delta)
-	sim._move_keeper(delta)
+	if not hud.blocking() and not (_paused and sim.phase == "night"):
+		sim._move_keeper(delta)
 	_drain_sim()
 	if _shake > 0.0:
 		camera.offset = Vector2(randf_range(-1, 1), randf_range(-1, 1)) * _shake
@@ -301,6 +313,13 @@ func _offer_tips() -> void:
 			c.offer("cache", func() -> Vector2: return to_screen.call(Vector2(at)))
 		if sim.crew > 0:
 			c.offer("crew", func() -> Rect2: return hud.tool_rect("crew"))
+		if sim.night == 1:
+			c.offer("daylight", func() -> Rect2: return hud.top_rect("hours"))
+		for site: Dictionary in sim.sites:
+			var at: Vector2i = site["cell"]
+			c.offer(site["kind"], func() -> Vector2: return to_screen.call(Vector2(at)))
+		if sim.crew > 0 and not sim.sites.is_empty() and c.seen("crew"):
+			c.offer("expedition", func() -> Rect2: return hud.tool_rect("crew"))
 		if sim.power_use() > sim.power_supply():
 			c.offer("power", func() -> Rect2: return hud.top_rect("power"))
 		if c.seen("build"):
@@ -363,7 +382,7 @@ func _drain_sim() -> void:
 	for e: Array in sim.events:
 		var d := cam_tile.distance_to(e[1])
 		_sfx.play(e[0], d)
-		if e[0] == "boom" and d < 25.0:
+		if e[0] == "boom" and d < 25.0 and bool(Profile.setting("shake")):
 			_shake = maxf(_shake, 3.5 * (1.0 - d / 25.0))
 	sim.events.clear()
 	for a: Dictionary in sim.ability_fx:
@@ -379,11 +398,104 @@ func _drain_sim() -> void:
 			_sfx.play("horn")
 		elif was == "night" and sim.phase == "day":
 			_sfx.play("dawn")
+			save_game(Profile.AUTO)
+			_show_event()
 		if sim.phase == "won" or sim.phase == "lost":
-			_show_overlay(("[font_size=20][b]THE SHIP HAS LANDED[/b][/font_size]\n\nYou held the beacon for all %d nights." % Sim.NIGHTS) if sim.phase == "won"
-				else ("[font_size=20][b]THE BEACON WENT DARK[/b][/font_size]\n\nThe horde broke through on night %d." % sim.night))
-			hud.overlay_text.text += "\n\nAliens killed: %d\nAliens who fled: %d\n\n[color=#ffd23a]Click for a new game[/color]" % [sim.kills, sim.routs]
+			_end_of_run()
 		_refresh_ui()
+
+
+## This dawn's event, as a card with its choices.
+func _show_event() -> void:
+	if sim.event == "":
+		return
+	var ev: Dictionary = Sim.EVENTS[sim.event]
+	var buttons: Array = []
+	var opts: Array = ev["options"]
+	for k: int in range(opts.size()):
+		var kk := k
+		buttons.append([String(opts[k][0]), func() -> void:
+			if not sim.answer_event(kk):
+				_say("Not enough scrap.")
+				_show_event()
+				return
+			_drain_sim()
+			_refresh_ui()])
+	hud.show_overlay("[font_size=14][b]%s[/b][/font_size]\n\n%s" % [String(ev["title"]).to_upper(), ev["text"]], buttons, true)
+
+
+## The run is over (or the ship has landed): record it and say how it went.
+func _end_of_run() -> void:
+	var won := sim.phase == "won"
+	var name: String = MAPS[map_index]["name"]
+	var prev := Profile.best(name)
+	if not _recorded:
+		Profile.record_run({"map": name, "nights": sim.nights_held(), "kills": sim.kills,
+			"score": sim.score(), "won": won or sim.endless, "endless": sim.endless,
+			"date": Time.get_date_string_from_system()})
+		_recorded = not won   # a landing can still go on to an endless run
+	var title := "THE SHIP HAS LANDED" if won else "THE BEACON WENT DARK"
+	var line := ("You held the beacon for all %d nights." % Sim.NIGHTS) if won else (
+		"Endless: you held %d nights." % sim.nights_held() if sim.endless else "The horde broke through on night %d." % sim.night)
+	var text := "[font_size=20][b]%s[/b][/font_size]\n\n%s\n\nKilled %d  ·  Fled %d\n[color=#ffb63a]Score %d[/color]" % [title, line, sim.kills, sim.routs, sim.score()]
+	if not prev.is_empty() and sim.score() > int(prev["score"]):
+		text += "  [color=#7ff6ff]new best![/color]"
+	var buttons: Array = []
+	if won:
+		buttons.append(["Keep going (endless)", func() -> void:
+			sim.go_endless()
+			_last_phase = sim.phase
+			save_game(Profile.AUTO)
+			_refresh_ui()])
+	elif Profile.has_save(Profile.AUTO) and int(Profile.read_save(Profile.AUTO)["sim"]["night"]) == sim.night:
+		buttons.append(["Retry from dawn", func() -> void: load_game(Profile.AUTO)])
+	buttons.append(["Title screen", quit_to_title])
+	hud.show_overlay(text, buttons)
+
+
+# --- Saving and the menu -------------------------------------------------------------
+
+## Saves the day to `file` (Profile.SAVE or Profile.AUTO). Days only.
+func save_game(file: String) -> bool:
+	if sim.phase != "day":
+		return false
+	return Profile.write_save(file, {"map": map_index, "seed": _sim_seed, "sim": sim.save_state(),
+		"unix": int(Time.get_unix_time_from_system()), "date": Time.get_datetime_string_from_system(false, true)})
+
+
+## Picks up a saved day: rebuilds its map from the seed, then lays the save over it.
+func load_game(file: String) -> bool:
+	var d := Profile.read_save(file)
+	if d.is_empty() or int(d["map"]) >= MAPS.size():
+		return false
+	map_index = int(d["map"])
+	_new_game(int(d["seed"]))
+	sim.load_state(d["sim"])
+	sim.messages.clear()
+	map.structures = sim.structures
+	map.blown = sim.blown
+	map.queue_redraw()
+	_last_phase = sim.phase
+	hud.title_screen.visible = false
+	hud.overlay.visible = false
+	hud.menu.visible = false
+	_say("Loaded: day %d%s." % [sim.night, ", endless" if sim.endless else ""])
+	_refresh_ui()
+	_show_event()
+	return true
+
+
+## A new run on the same map, straight in.
+func restart() -> void:
+	_new_game()
+	hud.menu.visible = false
+	hud.overlay.visible = false
+
+
+func quit_to_title() -> void:
+	_new_game()
+	hud.menu.visible = false
+	hud.show_title()
 
 
 ## Fades the dark in at night and out at dawn, and lists this frame's lights:
@@ -632,8 +744,110 @@ func _draw_weather() -> void:
 					_wx.draw_circle(view.position + Vector2(x, y), r * (1.0 - ring * 0.22), Color(0.8, 0.83, 0.85, 0.05))
 
 
-func _building(k: int, c: Vector2i) -> void:
-	_fx.draw_texture_rect_region(_buildings, Rect2(Vector2(c) * TILE + Vector2(-2, -4), Vector2(20, 20)), BuildingAtlas.region(k))
+## "cache", "wreck", "nest" or "" for what's at cell c.
+func _site_kind(c: Vector2i) -> String:
+	for cache: Dictionary in sim.caches:
+		if cache["cell"] == c:
+			return "cache"
+	for site: Dictionary in sim.sites:
+		if site["cell"] == c:
+			return site["kind"]
+	return ""
+
+
+## Wrecks (a crashed hull, smoking) and nests (a pulsing purple mound), with
+## the hours they take, and the name of any crew member heading there.
+func _draw_sites() -> void:
+	var font := ThemeDB.fallback_font
+	for site: Dictionary in sim.sites:
+		var p := Vector2(site["cell"]) * TILE + Vector2(8, 8)
+		if site["kind"] == "wreck":
+			var hull := PackedVector2Array([p + Vector2(-9, 3), p + Vector2(-4, -4), p + Vector2(7, -3), p + Vector2(10, 2), p + Vector2(3, 5)])
+			_fx.draw_colored_polygon(hull, INK)
+			_fx.draw_colored_polygon(PackedVector2Array([p + Vector2(-7, 2), p + Vector2(-3, -3), p + Vector2(6, -2), p + Vector2(8, 2), p + Vector2(3, 4)]), Color("#6a7078"))
+			_fx.draw_line(p + Vector2(-3, -3), p + Vector2(5, 3), Color("#3a3e44"), 1.0)
+			_fx.draw_rect(Rect2(p + Vector2(1, -2), Vector2(3, 2)), Color("#7ff6ff", 0.6 + 0.4 * sin(map.time * 4.0)))
+			var ph := fmod(map.time * 0.5, 1.0)
+			_fx.draw_circle(p + Vector2(4, -6 - ph * 10.0), 2.0 + ph * 3.0, Color(0.3, 0.3, 0.3, 0.5 * (1.0 - ph)))
+		else:
+			var pulse := 0.5 + 0.5 * sin(map.time * 3.0 + p.x)
+			_fx.draw_circle(p + Vector2(0, 2), 8.0, INK)
+			_fx.draw_circle(p + Vector2(0, 2), 7.0, Color("#4a2440"))
+			_fx.draw_circle(p + Vector2(-2, 0), 3.5, Color("#6a3060"))
+			for k: int in range(4):
+				var e := p + Vector2.from_angle(k * 1.7 + 0.4) * 4.0
+				_fx.draw_circle(e, 1.5, Color(0.85, 0.3, 0.7, 0.5 + 0.5 * pulse))
+		if sim.phase == "day":
+			_fx.draw_string_outline(font, p + Vector2(8, -6), "%dh" % int(Sim.SITE_HOURS[site["kind"]]), HORIZONTAL_ALIGNMENT_LEFT, -1, 8, 2, INK)
+			_fx.draw_string(font, p + Vector2(8, -6), "%dh" % int(Sim.SITE_HOURS[site["kind"]]), HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color("#ffe0a0"))
+	for e: Dictionary in sim.expeditions:
+		var p := Vector2(e["cell"]) * TILE + Vector2(8, 8)
+		_fx.draw_line(Vector2(sim.beacon) * TILE + Vector2(8, 8), p, Color(0.45, 0.65, 0.3, 0.35), 1.0)
+		_person(p + Vector2(-10, 0), {"suit": Color("#6b7a3a"), "hair": _hair(String(e["name"])), "rifle": false}, true, String(e["name"]))
+
+
+## A person standing at p (their feet a little below): bobbing when busy or
+## walking, with a name in small type over their head if given.
+func _person(p: Vector2, spec: Dictionary, busy: bool, name: String) -> void:
+	var tex := PeopleArt.texture(spec)
+	var bob := (1.0 if fmod(map.time * 6.0 + p.x * 0.1, 2.0) < 1.0 else 0.0) if busy else 0.0
+	_fx.draw_circle(p + Vector2(0, 7), 4.0, Color(0, 0, 0, 0.25))
+	_fx.draw_texture(tex, (p - Vector2(PeopleArt.W / 2.0, PeopleArt.H - 8.0) - Vector2(0, bob)).round())
+	if name != "" and camera.zoom.x >= 1.0:
+		var font := ThemeDB.fallback_font
+		var w := font.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, 6).x
+		var at := (p + Vector2(-w / 2.0, -11)).round()
+		_fx.draw_string_outline(font, at, name, HORIZONTAL_ALIGNMENT_LEFT, -1, 6, 2, INK)
+		_fx.draw_string(font, at, name, HORIZONTAL_ALIGNMENT_LEFT, -1, 6, Color("#e8f0d0"))
+
+
+## Each crew member keeps a hair colour of their own, from their name.
+func _hair(name: String) -> Color:
+	var hairs := [Color("#2c2018"), Color("#8a5a2a"), Color("#d8b860"), Color("#6a3020"), Color("#b0b0a8"), Color("#1c1c24")]
+	return hairs[absi(name.hash()) % hairs.size()]
+
+
+## What upgrades look like on the buildings: guns get longer barrels
+## (range) and ammo drums (rate), walls steel bands then spikes, catapults
+## a reinforced arm.
+func _draw_upgrade_look(kind: String, c: Vector2i, gp: Vector2) -> void:
+	var up: Dictionary = sim.upgrades
+	match kind:
+		"turret", "mg":
+			for k: int in range(int(up["rate"])):
+				var d := gp + Vector2(-7 + k * 3, 4)
+				_fx.draw_rect(Rect2(d, Vector2(3, 3)), INK)
+				_fx.draw_rect(Rect2(d + Vector2(0.5, 0.5), Vector2(2, 2)), Color("#c8a040"))
+			if int(up["range"]) > 0:
+				var s := sim.turret_at(c)
+				var aim: float = s.get("aim", -PI / 2.0)
+				var tip := gp + Vector2.from_angle(aim) * (9.0 + 2.5 * int(up["range"]))
+				_fx.draw_line(gp + Vector2.from_angle(aim) * 8.0, tip, INK, 2.0)
+				if int(up["range"]) >= 2:
+					_fx.draw_circle(tip, 1.2, Color("#ffe27a"))
+		"wall":
+			var lvl := int(up["walls"])
+			if lvl >= 1:
+				var top := gp + Vector2(-8, -3)
+				_fx.draw_line(top, top + Vector2(16, 0), Color("#6a7078"), 1.0)
+				_fx.draw_line(top + Vector2(0, 5), top + Vector2(16, 5), Color("#6a7078"), 1.0)
+				for x: int in [2, 8, 14]:
+					_fx.draw_rect(Rect2(top + Vector2(x, -0.5), Vector2(1, 1)), Color("#c0c8d0"))
+			if lvl >= 2:
+				for x: int in [1, 5, 9, 13]:
+					var b := gp + Vector2(-8 + x, -6)
+					_fx.draw_colored_polygon(PackedVector2Array([b, b + Vector2(2, 0), b + Vector2(1, -3)]), Color("#9aa2aa"))
+		"catapult":
+			for k: int in range(int(up["catapult"])):
+				_fx.draw_rect(Rect2(gp + Vector2(-6 + k * 4, 5), Vector2(3, 2)), Color("#8f969e"))
+
+
+## A building sprite on cell c; big machines (scale 2) spill over the
+## cells round them, standing on their own.
+func _building(k: int, c: Vector2i, scale: int = 1) -> void:
+	var sz := 20.0 * scale
+	var at := Vector2(c) * TILE + Vector2(8, 8) - Vector2(sz / 2.0, sz / 2.0 + 2.0 * scale)
+	_fx.draw_texture_rect_region(_buildings, Rect2(at, Vector2(sz, sz)), BuildingAtlas.region(k))
 
 
 func _draw_fx() -> void:
@@ -697,15 +911,17 @@ func _draw_fx() -> void:
 		var kind: String = sim.structures[c]["kind"]
 		var gp := Vector2(c) * TILE + Vector2(8, 8)
 		if kind == "generator":
-			_building(BuildingAtlas.GENERATOR, c)
+			_building(BuildingAtlas.GENERATOR, c, 2)
 			# A puff of exhaust now and then.
 			var ph := fmod(map.time * 0.7 + c.x * 0.37, 1.0)
-			_fx.draw_circle(gp + Vector2(5, -13 - ph * 8.0), 1.5 + ph * 2.0, Color(0.4, 0.4, 0.4, 0.4 * (1.0 - ph)))
+			_fx.draw_circle(gp + Vector2(10, -26 - ph * 10.0), 2.0 + ph * 3.0, Color(0.4, 0.4, 0.4, 0.4 * (1.0 - ph)))
 		if Sim.POWER_USE.has(kind) and not sim.is_powered(c):
 			_fx.draw_string(ThemeDB.fallback_font, gp + Vector2(-3, -9), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#ff5a3a"))
 		if sim.manned.has(c):
-			_fx.draw_circle(gp + Vector2(6, 6), 3.0, INK)
-			_fx.draw_circle(gp + Vector2(6, 6), 2.0, Color("#5aa0e0"))
+			# The gunner, at their post beside it, with their name.
+			var busy := sim.phase == "night"
+			_person(gp + Vector2(9, 3), {"suit": Color("#6b7a3a"), "hair": _hair(String(sim.manned[c])), "rifle": false}, busy, String(sim.manned[c]))
+		_draw_upgrade_look(kind, c, gp)
 	_draw_inspector()
 	# The defence the swarm remembers and is coming for: a red reticle.
 	if sim.structures.has(sim.marked):
@@ -732,15 +948,12 @@ func _draw_fx() -> void:
 		_fx.draw_line(cp - Vector2(4, 0), cp + Vector2(4, 0), Color("#7a5a30"))
 		if sim.phase == "day":
 			_fx.draw_string(ThemeDB.fallback_font, cp + Vector2(7, -3), "%d" % int(cache["scrap"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("#ffe0a0"))
+	_draw_sites()
 	for c: Vector2i in sim.stranded:
 		var sp := Vector2(c) * TILE + Vector2(8, 8)
 		var wave := sin(map.time * 6.0) * 2.0
 		_fx.draw_circle(sp, 9.0 + wave, Color(0.35, 0.65, 0.95, 0.25))
-		_fx.draw_circle(sp + Vector2(0, 2), 4.0, INK)
-		_fx.draw_circle(sp + Vector2(0, 2), 3.0, Color("#5aa0e0"))
-		_fx.draw_circle(sp - Vector2(0, 3), 2.5, INK)
-		_fx.draw_circle(sp - Vector2(0, 3), 1.8, Color("#e2b08a"))
-		_fx.draw_line(sp + Vector2(3, 0), sp + Vector2(5, -6 + wave), INK, 1.5)
+		_person(sp, {"suit": Color("#7a8a9a"), "hair": Color("#8a6a3a"), "wave": fmod(map.time, 0.6) < 0.3, "rifle": false}, false, "")
 	for c: Vector2i in sim.mines:
 		var p := Vector2(c) * TILE + Vector2(8, 8)
 		_fx.draw_circle(p, 3.0, INK)
@@ -752,15 +965,17 @@ func _draw_fx() -> void:
 		if sim.phase == "day":
 			_fx.draw_arc(p, float(Sim.BUILD["catapult"]["range"]) * TILE, 0.0, TAU, 96, Color(0.35, 0.2, 0.1, 0.25), 1.0)
 		# A timber frame with a throwing arm that snaps forward when it fires.
-		_building(BuildingAtlas.CATAPULT, cat["cell"])
+		_building(BuildingAtlas.CATAPULT, cat["cell"], 2)
 		var aim: float = cat.get("aim", -PI / 2.0)
-		var arm_len := 4.0 + 7.0 * float(cat["arm"])
+		var arm_len := 8.0 + 14.0 * float(cat["arm"])
 		var arm_dir := Vector2.from_angle(aim + PI * (1.0 - float(cat["arm"])) * 0.6)
-		_fx.draw_line(p, p + arm_dir * arm_len, INK, 4.0)
-		_fx.draw_line(p, p + arm_dir * (arm_len - 1.0), Color("#b0844f"), 2.0)
+		_fx.draw_line(p, p + arm_dir * arm_len, INK, 6.0)
+		_fx.draw_line(p, p + arm_dir * (arm_len - 1.5), Color("#b0844f"), 3.5)
+		_fx.draw_line(p + arm_dir.orthogonal() * 1.0, p + arm_dir.orthogonal() * 1.0 + arm_dir * (arm_len - 2.0), Color("#d0a46a"), 1.0)
 		if float(cat["cooldown"]) < 0.8:
-			_fx.draw_circle(p - arm_dir * 3.0, 2.5, INK)
-			_fx.draw_circle(p - arm_dir * 3.0, 1.6, Color("#8f8a82"))
+			_fx.draw_circle(p - arm_dir * 6.0, 4.5, INK)
+			_fx.draw_circle(p - arm_dir * 6.0, 3.4, Color("#8f8a82"))
+			_fx.draw_circle(p - arm_dir * 6.0 + Vector2(-1, -1), 1.2, Color("#b8b2a8"))
 	for bo: Dictionary in sim._boulders:
 		var f := float(bo["t"]) / float(bo["dur"])
 		var gp: Vector2 = Vector2(bo["from"]).lerp(bo["to"], f) * TILE + Vector2(8, 8)
@@ -800,17 +1015,21 @@ func _draw_fx() -> void:
 	elif sim.keeper_hp < sim.keeper_max_hp():
 		_fx.draw_rect(Rect2(kp + Vector2(-8, -12), Vector2(16, 3)), INK)
 		_fx.draw_rect(Rect2(kp + Vector2(-7, -11), Vector2(14.0 * sim.keeper_hp / sim.keeper_max_hp(), 1)), Color("#5fd35f"))
-	_fx.draw_arc(kp + Vector2(0, 4), 7.0, 0.0, TAU, 24, Color("#3f74d8", 0.8), 1.0)
-	_fx.draw_circle(kp + Vector2(0, 6), 4.0, Color(0, 0, 0, 0.25))
-	_fx.draw_circle(kp + Vector2(0, 2), 4.6, INK)
-	_fx.draw_circle(kp + Vector2(0, 2), 3.6, Color("#3f74d8"))
-	_fx.draw_circle(kp - Vector2(0, 3), 3.9, INK)
-	_fx.draw_circle(kp - Vector2(0, 3), 2.9, Color("#e2b08a"))
+	_fx.draw_arc(kp + Vector2(0, 6), 7.0, 0.0, TAU, 24, Color("#3f74d8", 0.8), 1.0)
+	if sim.structures.has(sim.keeper_post):
+		var pp := Vector2(sim.keeper_post) * TILE + Vector2(8, 8)
+		var on := sim.keeper_mans(sim.keeper_post)
+		_fx.draw_arc(pp, 10.0, 0.0, TAU, 24, Color("#7fb4ff", 0.9 if on else 0.4), 1.0)
+	if kp.x > -500.0:
+		var up: Dictionary = sim.upgrades
+		var walking := not sim._keeper_path.is_empty()
+		_person(kp, {"suit": Color("#3f74d8"), "hair": Color("#2c2018"), "gun": up["k_gun"], "armour": up["k_armour"],
+			"speed": up["k_speed"], "morale": up["k_morale"]}, walking, "")
 	for f: Dictionary in sim._tracers:
 		_fx.draw_line(f["a"] * TILE + Vector2(8, 6), f["b"] * TILE + Vector2(8, 6), f["color"], 1.0)
 	if sim.phase == "day":
 		# Where tonight's horde comes from, and how many.
-		var per_point := Sim.WAVE_SIZE[sim.night - 1] / sim.spawn_points.size()
+		var per_point := Sim.wave_size(sim.night) / sim.spawn_points.size()
 		for sp: Vector2i in sim.spawn_points:
 			# The route the bulk of the horde will take from here (grunts' field).
 			var cell := sp
@@ -851,7 +1070,11 @@ func _draw_fx() -> void:
 						_fx.draw_string(ThemeDB.fallback_font, Vector2(_hover) * TILE + Vector2(16, -2), "rebuild bridge: %d" % Sim.BRIDGE_REBUILD_COST,
 							HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.WHITE)
 				"crew":
-					ok = sim.structures.has(_hover) and sim.structures[_hover]["kind"] in ["turret", "mg"] and (sim.manned.has(_hover) or sim.manned.size() < sim.crew)
+					ok = (sim.structures.has(_hover) and sim.structures[_hover]["kind"] in ["turret", "mg", "catapult"] and (sim.manned.has(_hover) or sim.crew_free() > 0)) or (_site_kind(_hover) != "" and sim.crew_free() > 0)
+					var sk := _site_kind(_hover)
+					if sk != "" and sim.phase == "day":
+						_fx.draw_string(ThemeDB.fallback_font, Vector2(_hover) * TILE + Vector2(16, -2), "send crew: %d%% risk" % roundi(sim.expedition_risk(sk, _hover) * 100.0),
+							HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.WHITE)
 				_:
 					ok = sim.can_place(tool, _hover)
 			if tool == "repair" and sim.repair_cost(_hover) > 0:
@@ -931,8 +1154,13 @@ func _apply_tool_inner(c: Vector2i) -> void:
 			else:
 				sim._repair(c)
 		"crew":
-			if not sim.toggle_crew(c) and sim.crew == 0:
+			if sim.crew == 0:
 				_say("No crew yet: rescue survivors (blue).")
+			elif sim.structures.has(c):
+				if not sim.toggle_crew(c):
+					_say("Everyone's busy.")
+			elif not sim.send_crew(c) and sim.crew_free() <= 0:
+				_say("Everyone's busy.")
 		_:
 			if sim.can_place(tool, c):
 				sim._place(tool, c)
@@ -954,6 +1182,11 @@ func _cell_under_mouse() -> Vector2i:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if hud.title_screen.visible:
+		return
+	if hud.menu.visible:
+		var k := event as InputEventKey
+		if k != null and k.pressed and not k.echo and k.keycode == KEY_ESCAPE:
+			hud.toggle_menu()
 		return
 	var motion := event as InputEventMouseMotion
 	if motion != null:
@@ -983,7 +1216,19 @@ func _unhandled_input(event: InputEvent) -> void:
 				sim.use_ability(ability, get_global_mouse_position() / TILE - Vector2(0.5, 0.5))
 		elif button.pressed and button.button_index == MOUSE_BUTTON_RIGHT:
 			var from := Vector2i(Vector2(sim.keeper["pos"]).round())
-			if sim.grid.in_bounds(c) and sim.grid.is_passable(c):
+			sim.keeper_post = Vector2i(-1, -1)
+			if sim.structures.has(c) and sim.structures[c]["kind"] in ["turret", "mg", "catapult"]:
+				# Man it: walk to the free cell beside it nearest the keeper.
+				var best := Vector2i(-1, -1)
+				for d: Vector2i in [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1), Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]:
+					var q := c + d
+					if sim.grid.in_bounds(q) and sim.grid.is_passable(q) and (best.x < 0 or Vector2(q).distance_to(Vector2(from)) < Vector2(best).distance_to(Vector2(from))):
+						best = q
+				if best.x >= 0:
+					sim._keeper_path = sim.grid.find_path(from, best)
+					sim.keeper_post = c
+					_say("Keeper to the %s: it fires faster while they're there." % ("catapult" if sim.structures[c]["kind"] == "catapult" else "gun"))
+			elif sim.grid.in_bounds(c) and sim.grid.is_passable(c):
 				sim._keeper_path = sim.grid.find_path(from, c)
 		elif button.pressed and button.button_index == MOUSE_BUTTON_WHEEL_UP:
 			_set_zoom(_zoom_index + 1)
@@ -1032,8 +1277,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			if sim.bridge_at(_hover) >= 0:
 				if not sim.blow_bridge(_hover):
 					_say("Needs %d scrap." % Sim.BRIDGE_BLOW_COST)
-		KEY_N:
-			_new_game()
+		KEY_ESCAPE:
+			hud.toggle_menu()
+		KEY_F11:
+			var full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if full else DisplayServer.WINDOW_MODE_FULLSCREEN)
 		KEY_H, KEY_F1:
 			hud.toggle_help()
 		KEY_L:

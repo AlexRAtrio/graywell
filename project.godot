@@ -7,7 +7,9 @@ config_version=5
 
 config/name="Graywell"
 config/description="Hold Relay Beacon 7 against the Scrapjacks."
-run/main_scene="res://game/main.tscn"
+run/main_scene="res://game/rts/horde_game.tscn"
+config/icon="res://art/icon.png"
+config/version="0.11.0"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 
 [debug]
@@ -33,6 +35,10 @@ window/stretch/scale_mode="integer"
 [editor_plugins]
 
 enabled=PackedStringArray("res://addons/gdUnit4/plugin.cfg")
+
+[rendering]
+
+textures/vram_compression/import_etc2_astc=true
 
 [gui]
 

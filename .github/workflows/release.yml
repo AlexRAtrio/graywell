@@ -1,0 +1,80 @@
+name: release builds
+
+# Builds the Windows and macOS downloads with Godot's export templates.
+# Runs on pull requests that touch the export setup, on version tags
+# (v*), and by hand from the Actions tab. The builds are attached to the
+# run as artifacts; a tag also makes a draft GitHub release with them.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "export_presets.cfg"
+      - "project.godot"
+      - ".github/workflows/release.yml"
+      - "tools/release/**"
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GODOT_VERSION: 4.7.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Godot and templates
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/godot
+            ~/.local/share/godot/export_templates
+          key: godot-export-${{ env.GODOT_VERSION }}
+
+      - name: Download Godot and export templates
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/godot ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+          base="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          curl -fsSL -o /tmp/godot.zip "$base/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          unzip -q /tmp/godot.zip -d ~/godot
+          chmod +x ~/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64
+          curl -fsSL -o /tmp/templates.tpz "$base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -q /tmp/templates.tpz -d /tmp/tpl
+          mv /tmp/tpl/templates/* ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable/
+
+      - name: Export
+        run: |
+          G=~/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64
+          mkdir -p build/windows build/macos
+          $G --headless --path . --import || true
+          $G --headless --path . --export-release "Windows" build/windows/Graywell.exe
+          $G --headless --path . --export-release "macOS" build/macos/Graywell.zip
+          ls -la build/windows build/macos
+          test -s build/windows/Graywell.exe
+          test -s build/macos/Graywell.zip
+          cd build/windows && zip -q ../Graywell-windows.zip Graywell.exe && cd ../..
+          cp build/macos/Graywell.zip build/Graywell-macos.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Graywell-windows
+          path: build/Graywell-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Graywell-macos
+          path: build/Graywell-macos.zip
+
+      - name: Draft release for a tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" build/Graywell-windows.zip build/Graywell-macos.zip \
+            --draft --title "Graywell ${GITHUB_REF_NAME}" --notes "Windows: unzip and run Graywell.exe. macOS: unzip, then right-click Graywell.app and choose Open the first time."

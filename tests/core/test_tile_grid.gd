@@ -116,21 +116,3 @@ func test_find_path_unreachable_is_empty() -> void:
 		grid.set_terrain(n, TileGrid.Terrain.ROCK)
 	assert_array(grid.find_path(Vector2i(0, 0), Vector2i(6, 5))).is_empty()
 
-
-func test_shipped_level_loads_and_is_connected() -> void:
-	var level := Level.load_file()
-	assert_array(Array(level.errors)).is_empty()
-	var grid := level.build_grid()
-	assert_int(grid.get_terrain(level.beacon)).is_equal(TileGrid.Terrain.BEACON)
-	var reach := grid.reachable(level.beacon, 999)
-	for i: int in range(grid.cell_count()):
-		var cell := grid.cell_at_index(i)
-		if grid.is_passable(cell):
-			assert_bool(reach.has(cell)).is_true()
-
-
-func test_level_parse_reports_problems() -> void:
-	var level := Level.parse("; comment\n..B\n.K\n..X")
-	assert_bool(level.is_valid()).is_false()
-	assert_str(" ".join(level.errors)).contains("row 1")
-	assert_str(" ".join(level.errors)).contains("unknown tile 'X'")

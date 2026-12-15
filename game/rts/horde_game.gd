@@ -1321,6 +1321,17 @@ func _unhandled_input(event: InputEvent) -> void:
 			_set_zoom(_zoom_index - 1)
 
 
+## Camera pan speed with the keys, in screen pixels a second.
+const PAN_SPEED := 300.0
+## Holding Shift multiplies the pan speed by this.
+const PAN_FAST := 3.0
+
+
+## How fast the keys pan the camera, Shift held or not.
+static func pan_speed(fast: bool) -> float:
+	return PAN_SPEED * (PAN_FAST if fast else 1.0)
+
+
 func _pan_with_keys(delta: float) -> void:
 	var dir := Vector2.ZERO
 	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
@@ -1332,7 +1343,7 @@ func _pan_with_keys(delta: float) -> void:
 	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
 		dir.y += 1
 	if dir != Vector2.ZERO:
-		camera.position += dir.normalized() * 300.0 * delta / camera.zoom.x
+		camera.position += dir.normalized() * pan_speed(Input.is_key_pressed(KEY_SHIFT)) * delta / camera.zoom.x
 
 
 func _set_zoom(index: int) -> void:

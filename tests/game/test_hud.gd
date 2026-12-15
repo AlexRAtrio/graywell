@@ -71,3 +71,8 @@ func test_a_full_tonight_panel_fits() -> void:
 	await await_idle_frame()
 	var r := Rect2(hud._day.global_position, hud._day.size)
 	assert_bool(Rect2(0, GameHud.TOP, GameHud.W, GameHud.H - GameHud.TOP - GameHud.BOTTOM).encloses(r)).is_true()
+
+
+func test_shift_pans_the_camera_three_times_faster() -> void:
+	var game_script: GDScript = load("res://game/rts/horde_game.gd")
+	assert_float(game_script.pan_speed(true)).is_equal_approx(game_script.pan_speed(false) * 3.0, 0.001)

@@ -363,6 +363,10 @@ var phase := "day"            # day, night, won, lost
 var night := 1
 var scrap := float(START_SCRAP)
 var beacon_hp := BEACON_HP
+## The ground the beacon keeps alive (fields, its power line...): every alien
+## that sets foot on any of it costs the beacon 1, as if it reached the beacon.
+## Nothing can be built on it. Holds at least the beacon's own cell.
+var ward := {}
 var kills := 0
 var routs := 0
 var survivors := 0      # raiders who got away tonight (routed or scouts home)
@@ -466,6 +470,7 @@ var structures_changed := false
 func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int, p_water: Array[Vector2i] = [], p_bridges: Array[Vector2i] = []) -> void:
 	grid = p_grid
 	beacon = p_beacon
+	ward = {p_beacon: true}
 	water = p_water.duplicate()
 	bridges = _group_cells(p_bridges)
 	blown.clear()
@@ -1196,6 +1201,10 @@ func _build_flow() -> void:
 	_rebuild_lure()
 	if planner == null:
 		planner = FlowPlannerScript.new(grid, beacon, _hp_map())
+		if ward.size() > 1:
+			for c: Vector2i in ward:
+				planner.goals.append(grid.index_of(c))
+			planner.rebuild_static()
 		dist = planner.dist
 		flee_field = planner.flee
 		_edge_cells = planner.edge_cells
@@ -1304,6 +1313,28 @@ func _hp_map() -> Dictionary:
 	return hp_of
 
 
+## The level's ward (see `ward`): the swarm now heads for the nearest of
+## these cells, not just the beacon.
+func set_ward(cells: Array[Vector2i]) -> void:
+	ward = {beacon: true}
+	var idx := PackedInt32Array()
+	for c: Vector2i in cells:
+		if grid.in_bounds(c) and grid.is_passable(c):
+			ward[c] = true
+			idx.append(grid.index_of(c))
+	if planner != null:
+		planner.goals = idx
+	_terrain_changed()
+
+
+## How far the ward reaches from the beacon, in tiles (0 for the beacon alone).
+func ward_radius() -> float:
+	var r := 0.0
+	for c: Vector2i in ward:
+		r = maxf(r, Vector2(c - beacon).length())
+	return r
+
+
 func can_place(what: String, c: Vector2i) -> bool:
 	if what == "mine" and mines.has(c):
 		return false
@@ -1312,7 +1343,7 @@ func can_place(what: String, c: Vector2i) -> bool:
 	var kc := Vector2i(Vector2(keeper["pos"]).round())
 	for q: Vector2i in cells_of(what, c):
 		if not (grid.in_bounds(q) and grid.get_terrain(q) == TileGrid.Terrain.OPEN
-				and TileGrid.distance(q, beacon) > 1 and kc != q):
+				and TileGrid.distance(q, beacon) > 1 and kc != q and not ward.has(q)):
 			return false
 	return true
 
@@ -1824,7 +1855,7 @@ func _step(from: int, to: int, dt: float) -> void:
 			_relocate(i, np)
 			_explode(Vector2(ncx, ncy), float(BUILD["mine"]["radius"]), 2.0)
 			continue
-		if not fleeing[i] and Vector2i(ncx, ncy) == beacon:
+		if not fleeing[i] and ward.has(Vector2i(ncx, ncy)):
 			beacon_hp -= 1
 			_remove_raider(i)
 			continue

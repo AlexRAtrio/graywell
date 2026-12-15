@@ -11,6 +11,9 @@ extends RefCounted
 
 var grid: TileGrid
 var goal := Vector2i.ZERO
+## Extra goal cells (as indices): the whole area the swarm wants to reach,
+## when it's more than the one cell. Empty: just `goal`.
+var goals := PackedInt32Array()
 ## Cells that are breakable structures (passable for planning): cell -> HP.
 var structure_hp := {}
 ## Danger per cell index, from deaths and gunfire. Callers add and decay it.
@@ -73,7 +76,7 @@ func rebuild_static() -> void:
 					continue
 			_nbr[i * 8 + k] = grid.index_of(next)
 			k += 1
-	dist = _bfs(PackedInt32Array([grid.index_of(goal)]))
+	dist = _bfs(_goal_set())
 	edge_cells.clear()
 	var edges := PackedInt32Array()
 	for i: int in range(count):
@@ -144,10 +147,10 @@ func costs_to_goal(enter: PackedFloat32Array, source: Vector2i = Vector2i(-1, -1
 	cost.fill(INF)
 	var hc := PackedFloat32Array()
 	var hi := PackedInt32Array()
-	var start := grid.index_of(goal if source.x < 0 else source)
-	cost[start] = 0.0
-	hc.append(0.0)
-	hi.append(start)
+	for start: int in (_goal_set() if source.x < 0 else PackedInt32Array([grid.index_of(source)])):
+		cost[start] = 0.0
+		hc.append(0.0)
+		hi.append(start)
 	while hc.size() > 0:
 		var c0 := hc[0]
 		var i0 := hi[0]
@@ -262,6 +265,14 @@ func trace(field: PackedVector2Array, from: Vector2i, max_steps: int = 1000) -> 
 		cell += Vector2i(d.round())
 		cells.append(cell)
 	return cells
+
+
+func _goal_set() -> PackedInt32Array:
+	var out := PackedInt32Array([grid.index_of(goal)])
+	for i: int in goals:
+		if i != out[0]:
+			out.append(i)
+	return out
 
 
 func _bfs(sources: PackedInt32Array) -> PackedInt32Array:

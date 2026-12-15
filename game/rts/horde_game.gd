@@ -56,6 +56,12 @@ const MAPS := [
 		"blurb": "The beacon on a rocky plateau ringed by cliffs, with a few ramps up. A good first map."},
 	{"name": "Drowned City", "gen": "generate_city", "seed": 23,
 		"blurb": "A flooded city. The beacon's square sits on an island: five bridges, a maze of streets and houses, a canyon to the north-west. Harder."},
+	{"name": "Hearthfields", "gen": "generate_fields", "seed": 5, "scrap": 400,
+		"blurb": "Test level. An open valley; the beacon heats wide fields round it. Any alien that sets foot in a field hurts the beacon, so wall the whole edge."},
+	{"name": "The Long Line", "gen": "generate_powerline", "seed": 11, "scrap": 400,
+		"blurb": "Test level. Graywell Plateau, but a 30-tile cable runs from the beacon down the west road to a pump. Cut anywhere, the beacon pays."},
+	{"name": "The Old Square", "gen": "generate_square", "seed": 23, "scrap": 400,
+		"blurb": "Test level. The Drowned City, but the beacon keeps the whole square alive. Hold the bridges and streets, not one doorstep."},
 ]
 var _paused := false
 var _speed := 1
@@ -118,6 +124,10 @@ func _new_game(seed: int = -1) -> void:
 	_sim_seed = seed if seed >= 0 else _rng.randi()
 	sim.solid_walls = bool(Profile.setting("solid_walls"))
 	sim.setup(map.grid, map.beacon, _sim_seed, map.water_cells, map.bridge_cells)
+	if not map.ward_cells.is_empty():
+		sim.set_ward(map.ward_cells)
+	# A long edge to wall: those levels start with more scrap.
+	sim.scrap = float(MAPS[map_index].get("scrap", sim.scrap))
 	_speed = int(Profile.setting("speed"))
 	_paused = false
 	_recorded = false
@@ -136,7 +146,7 @@ func _new_game(seed: int = -1) -> void:
 	_mm.visible_instance_count = 0
 	camera.position = (Vector2(map.beacon) + Vector2(0.5, 0.5)) * TILE
 	_set_zoom(1)
-	_say("Day 1: build, then Enter.")
+	_say("Day 1: wall off everything the beacon powers (the glowing ground), then Enter." if sim.ward.size() > 1 else "Day 1: build, then Enter.")
 	_last_phase = sim.phase
 	_refresh_ui()
 

@@ -538,3 +538,31 @@ func test_a_catapult_survives_a_save_and_load() -> void:
 	sim2.load_state(d)
 	assert_that(sim2.anchor_of(c + Vector2i(1, 1))).is_equal(c)
 	assert_int(sim2.catapults.size()).is_equal(1)
+
+
+func test_a_ward_makes_the_whole_area_the_target() -> void:
+	var sim := _sim()
+	var cells: Array[Vector2i] = []
+	for x: int in range(1, 9):
+		cells.append(sim.beacon + Vector2i(-x, 0))   # a cable running west
+	sim.set_ward(cells)
+	var tip := sim.beacon + Vector2i(-8, 0)
+	assert_bool(sim.ward.has(tip)).is_true()
+	# The swarm's distances count to the nearest ward cell, not the beacon.
+	assert_int(sim.dist[sim.grid.index_of(tip)]).is_equal(0)
+	assert_int(sim.dist[sim.grid.index_of(tip + Vector2i(0, 3))]).is_equal(3)
+	# Nothing can be built on it.
+	sim.scrap = 100.0
+	assert_bool(sim.can_place("wall", tip)).is_false()
+	assert_bool(sim.can_place("wall", tip + Vector2i(0, 2))).is_true()
+	# An alien that reaches the far end of it hurts the beacon.
+	sim._start_night()
+	sim.to_spawn = 0
+	sim.hive.director.squads.clear()
+	var hp := sim.beacon_hp
+	sim._add_raider(Vector2(tip) + Vector2(0, 1.2))
+	for _s: int in range(240):
+		sim._night_frame(1.0 / 60.0)
+		if sim.beacon_hp < hp:
+			break
+	assert_int(sim.beacon_hp).is_less(hp)

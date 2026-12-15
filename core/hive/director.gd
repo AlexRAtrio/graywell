@@ -823,11 +823,18 @@ func _angle(k: int) -> float:
 func _ring_cell(k: int) -> Vector2i:
 	var sim: HordeSim = _sim_ref.get_ref()
 	var dir := Vector2.from_angle(_angle(k))
-	for dr: float in [0.0, 2.0, -2.0, 4.0, -4.0, 6.0, 8.0]:
-		var c := Vector2i((Vector2(sim.beacon) + dir * (RING + dr)).round())
-		if sim.grid.in_bounds(c) and sim.dist[sim.grid.index_of(c)] >= 0:
+	var last := Vector2i(-1, -1)
+	for r: int in range(2, 90):
+		var c := Vector2i((Vector2(sim.beacon) + dir * r).round())
+		if not sim.grid.in_bounds(c):
+			break
+		var d := sim.dist[sim.grid.index_of(c)]
+		if d < 0:
+			continue
+		last = c
+		if d >= RING:
 			return c
-	return Vector2i(-1, -1)
+	return last
 
 
 ## Out along sector k's ray until clear of every known gun, catapult and
@@ -843,7 +850,7 @@ func _stage_cell(k: int) -> Vector2i:
 		reach.append([Vector2(c), sim.light_radius() + STAGE_MARGIN])
 	var dir := Vector2.from_angle(_angle(k))
 	var last := _ring_cell(k)
-	for r: int in range(8, 60):
+	for r: int in range(8, 90):
 		var c := Vector2i((Vector2(sim.beacon) + dir * r).round())
 		if not sim.grid.in_bounds(c):
 			break
@@ -855,7 +862,7 @@ func _stage_cell(k: int) -> Vector2i:
 			if Vector2(c).distance_to(rr[0]) <= float(rr[1]):
 				hit = true
 				break
-		if not hit and r >= RING * 0.8:
+		if not hit and sim.dist[sim.grid.index_of(c)] >= RING * 0.8:
 			return c
 	return last if last.x >= 0 else sim.beacon
 
@@ -873,15 +880,17 @@ func lane(k: int) -> PackedFloat32Array:
 	var bearing := _angle(k)
 	var r := RING * 1.6
 	var w := HordeSim.MAP_W
-	for y: int in range(maxi(0, int(b.y - r)), mini(HordeSim.MAP_H, int(b.y + r) + 1)):
-		for x: int in range(maxi(0, int(b.x - r)), mini(w, int(b.x + r) + 1)):
-			var off := Vector2(x, y) - b
-			var d := off.length()
-			if d > r or d < 2.0:
-				continue
-			var dev := absf(angle_difference(off.angle(), bearing)) - LANE_WIDTH
-			if dev > 0.0:
-				enter[x + y * w] += LANE_SIDE_COST * (1.0 + dev) * (1.0 - d / r * 0.5)
+	for i: int in range(enter.size()):
+		# How far from what it defends: the lane matters near it, not far out.
+		var d := float(sim.dist[i])
+		if d > r or d < 1.0:
+			continue
+		var off := Vector2(i % w, i / w) - b
+		if off.length() < 2.0:
+			continue
+		var dev := absf(angle_difference(off.angle(), bearing)) - LANE_WIDTH
+		if dev > 0.0:
+			enter[i] += LANE_SIDE_COST * (1.0 + dev) * (1.0 - d / r * 0.5)
 	var costs: PackedFloat32Array = sim.planner.costs_to_goal(enter)
 	_lanes[k] = costs
 	return costs
@@ -910,7 +919,8 @@ func _ray_cost(k: int, enter: PackedFloat32Array) -> float:
 		var dir := Vector2.from_angle(_angle(k) + da)
 		var total := 0.0
 		var last := -1
-		var t := RING
+		var start := _ring_cell(k)
+		var t := Vector2(start - sim.beacon).length() if start.x >= 0 else RING
 		while t > 1.5:
 			var c := Vector2i((b + dir * t).round())
 			t -= 0.5
@@ -920,6 +930,8 @@ func _ray_cost(k: int, enter: PackedFloat32Array) -> float:
 			if i == last:
 				continue
 			last = i
+			if sim.ward.has(c):
+				break   # in: what it defends starts here
 			total += enter[i] if sim.dist[i] >= 0 or sim.occupied(c) else 50.0
 		best = minf(best, total)
 	return best
@@ -931,13 +943,10 @@ func _route_to(stage: Vector2i) -> PackedFloat32Array:
 	var sim: HordeSim = _sim_ref.get_ref()
 	var enter: PackedFloat32Array = sim.planner.enter_costs(1000.0, 6.0)
 	var keep_out := RING * KEEP_OUT
-	var b := sim.beacon
-	for y: int in range(maxi(0, b.y - ceili(keep_out)), mini(HordeSim.MAP_H, b.y + ceili(keep_out) + 1)):
-		for x: int in range(maxi(0, b.x - ceili(keep_out)), mini(HordeSim.MAP_W, b.x + ceili(keep_out) + 1)):
-			var q := Vector2i(x, y)
-			var dd := Vector2(q).distance_to(Vector2(b))
-			if dd < keep_out:
-				enter[sim.grid.index_of(q)] += 40.0 * (1.0 - dd / keep_out) + 5.0
+	for i: int in range(enter.size()):
+		var d := float(sim.dist[i])
+		if d >= 0.0 and d < keep_out:
+			enter[i] += 40.0 * (1.0 - d / keep_out) + 5.0
 	return sim.planner.costs_to_goal(enter, stage)
 
 

@@ -1480,6 +1480,7 @@ func _start_night() -> void:
 	phase = "night"
 	_begin_weather()
 	_last_stand = false
+	_night_time = 0.0       # the Hive's timings (releases, storm) count from dusk
 	_last_spawn = 0.0
 	_warlord_sent = false
 	_scout_t = 0.0

@@ -8,12 +8,15 @@ extends RefCounted
 ## Layers (see docs/hive.md for where this is going):
 ##   intel     what it knows of your base, tonight's unit mix, its target
 ##   warbands  staging, charging, feints, regrouping, spawn drift
+##   memory    what it has learned across nights: your base by sector, its
+##             attempts and how they went, your habits as keeper
 ## Individual aliens (stance, fear, routes) stay in HordeSim.
 
 ## The sim this belongs to. Weak, so the two don't keep each other alive.
 var _sim_ref: WeakRef
 var intel: HiveIntel
 var warbands: HiveWarbands
+var memory: HiveMemory
 ## Tonight's moves, in order, for tools and the overlay: {t, what, band,
 ## cell, side, size}. Cleared at dusk.
 var log: Array[Dictionary] = []
@@ -23,6 +26,7 @@ func _init(p_sim: HordeSim) -> void:
 	_sim_ref = weakref(p_sim)
 	intel = HiveIntel.new(p_sim)
 	warbands = HiveWarbands.new(p_sim)
+	memory = HiveMemory.new(p_sim)
 
 
 ## Dawn: plan tomorrow night's wave (the weather is already picked).
@@ -35,16 +39,19 @@ func night_started() -> void:
 	log.clear()
 	intel.night_started()
 	warbands.night_started()
+	memory.night_started()
 
 
 ## Every frame at night.
 func tick(delta: float) -> void:
 	warbands.update(delta)
+	memory.tick(delta)
 
 
 ## The night is over; `share` of what was seen got home (0..1).
 func night_ended(share: float) -> void:
 	intel.night_ended(share)
+	memory.night_ended(share)
 
 
 ## Records a move ("charge", "regroup", "come again", "shift"). Pure
@@ -58,6 +65,7 @@ func note(what: String, band: int, cell: Vector2i, size: int = 0) -> void:
 func alien_lost(i: int) -> void:
 	var sim: HordeSim = _sim_ref.get_ref()
 	warbands.lost(sim.group[i], sim.pos[i])
+	memory.alien_lost(sim.pos[i])
 
 
 ## Which warband the next spawn joins.

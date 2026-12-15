@@ -67,6 +67,8 @@ Repair by day costs 60% of the price of the missing HP. Selling refunds the valu
 
 ## 5. The horde
 
+The swarm's planning and learning are being rebuilt as the Hive (milestone H): see `docs/hive.md`.
+
 ### 5.1 Movement and decisions
 
 - Shared **flow fields** steer every raider (see `core/flow_planner.gd`). Raiders follow them, slide along walls and keep apart through a **crowd-density grid**, with no pairwise checks.

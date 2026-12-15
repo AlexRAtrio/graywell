@@ -47,6 +47,9 @@ const KILLBOX_RADIUS := 6.0
 const KILLBOX_FEAR := 8.0
 const STORM_AT := 80.0             # seconds into the night: the rest storms
 const STORM_LATEST := 140.0        # ...everything left goes by now regardless
+## How much more a sector is worth when one of the city's last blocks stands
+## in it (Last Blocks levels): power first, then the rest.
+const VITAL_PULL := {"power_plant": 40.0, "hospital": 25.0, "foundry": 25.0, "water_tower": 15.0}
 const LANE_WIDTH := 0.45           # radians either side of a sector's bearing its lane may use
 const LANE_SIDE_COST := 12.0       # per cell (and per radian beyond) for straying out of the lane
 const LANE_BREAK := 0.25           # attackers break walls at the brutes' rate instead of walking round
@@ -152,6 +155,9 @@ func plan_night() -> void:
 	else:
 		doctrine = "probe_exploit"
 	var tell: String = PLAYBOOK[doctrine]["tell"]
+	var prize := _vital_in(sorted[0])
+	if prize != "":
+		tell += " They're going for your %s." % String(HordeSim.VITAL[prize]["name"]).to_lower()
 	sim.wave_reason += (" " if sim.wave_reason != "" else "") + tell
 	_plan_entries()
 
@@ -743,7 +749,22 @@ func _score_sectors() -> void:
 		_fails.fill(0)
 	for k: int in range(SECTORS):
 		var cost := 1e6 if _ring_cell(k).x < 0 else _ray_cost(k, enter)
-		sector_cost[k] = cost + FAIL_COST * _fails[k]
+		sector_cost[k] = cost + FAIL_COST * _fails[k] - VITAL_PULL.get(_vital_in(k), 0.0)
+
+
+## The most valuable of the city's last blocks standing in sector k, or "".
+func _vital_in(k: int) -> String:
+	var sim: HordeSim = _sim_ref.get_ref()
+	var best := ""
+	for c: Vector2i in sim.structures:
+		var kind: String = sim.structures[c]["kind"]
+		if not HordeSim.VITAL.has(kind):
+			continue
+		var off := sim.center_of(c) - Vector2(sim.beacon)
+		if absf(angle_difference(off.angle(), _angle(k))) <= PI / SECTORS * 1.5:
+			if best == "" or float(VITAL_PULL[kind]) > float(VITAL_PULL[best]):
+				best = kind
+	return best
 
 
 func _sorted_sectors() -> Array[int]:
@@ -930,7 +951,7 @@ func _ray_cost(k: int, enter: PackedFloat32Array) -> float:
 			if i == last:
 				continue
 			last = i
-			if sim.ward.has(c):
+			if sim.is_goal(c):
 				break   # in: what it defends starts here
 			total += enter[i] if sim.dist[i] >= 0 or sim.occupied(c) else 50.0
 		best = minf(best, total)

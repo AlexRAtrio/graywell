@@ -566,3 +566,29 @@ func test_a_ward_makes_the_whole_area_the_target() -> void:
 		if sim.beacon_hp < hp:
 			break
 	assert_int(sim.beacon_hp).is_less(hp)
+
+
+func test_the_last_blocks_have_jobs_and_fall_one_by_one() -> void:
+	var sim := _sim()
+	var at := sim.beacon + Vector2i(-14, -6)
+	sim.place_vital("foundry", at)
+	sim.place_vital("power_plant", sim.beacon + Vector2i(8, 6))
+	# The swarm aims at every block, not just the beacon.
+	assert_int(sim.dist[sim.grid.index_of(at)]).is_equal(0)
+	assert_bool(sim.is_goal(at + Vector2i(2, 2))).is_true()
+	# Power from the plant; not for sale.
+	assert_int(sim.power_supply()).is_equal(HordeSim.BEACON_POWER + int(HordeSim.VITAL["power_plant"]["power"]))
+	sim._sell(at)
+	assert_bool(sim.structures.has(at)).is_true()
+	# At dawn the foundry pays.
+	sim._start_night()
+	sim.to_spawn = 0
+	sim.hive.director.squads.clear()
+	var before := sim.scrap
+	sim._end_night()
+	assert_float(sim.scrap - before).is_greater_equal(float(HordeSim.VITAL["foundry"]["scrap"]))
+	# Destroyed: it's gone from the swarm's goals, and says what it cost.
+	sim._damage_structure(at + Vector2i(1, 1), 1e6)
+	assert_bool(sim.structures.has(at)).is_false()
+	assert_bool(sim.is_goal(at)).is_false()
+	assert_bool(sim.messages.any(func(m: String) -> bool: return m.contains("Foundry has fallen"))).is_true()

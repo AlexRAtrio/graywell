@@ -280,11 +280,25 @@ const BUILD := {
 	# Generator: power for floodlights and MG nests.
 	"generator": {"cost": 60, "hp": 50.0, "power": 6},
 	"catapult": {"cost": 60, "hp": 50.0, "range": 14.0, "min_range": 3.0, "rate": 0.35, "radius": 1.6, "flight": 1.1},
+	# The last blocks of the city (Last Blocks levels): placed by the level,
+	# never built or sold. Cost only prices repairs.
+	"hospital": {"cost": 120, "hp": 420.0},
+	"power_plant": {"cost": 120, "hp": 360.0},
+	"foundry": {"cost": 120, "hp": 360.0},
+	"water_tower": {"cost": 80, "hp": 260.0},
+}
+## What each of the last blocks does while it stands. Lose it, lose that.
+const VITAL := {
+	"hospital": {"name": "Old Hospital", "crew": 1},
+	"power_plant": {"name": "Power Plant", "power": 12},
+	"foundry": {"name": "Foundry", "scrap": 40},
+	"water_tower": {"name": "Water Tower", "repair": 0.3},
 }
 # Buildings bigger than one tile: width x height in tiles, from the cell
 # clicked (the anchor, top-left). Every cell is solid, blocks the swarm and
 # takes hits; the building lives in `structures` under its anchor only.
-const FOOTPRINT := {"catapult": Vector2i(2, 2)}
+const FOOTPRINT := {"catapult": Vector2i(2, 2), "hospital": Vector2i(5, 5), "power_plant": Vector2i(5, 4),
+	"foundry": Vector2i(5, 4), "water_tower": Vector2i(3, 3)}
 const SCARE_COOLDOWN := 8.0
 const CORPSE_STAY := 12.0      # seconds a blood splat stays
 # The keeper: can be hurt by raiders in reach, goes down at 0 HP and gets up
@@ -754,6 +768,8 @@ func power_supply() -> int:
 	for c: Vector2i in structures:
 		if structures[c]["kind"] == "generator":
 			p += int(BUILD["generator"]["power"])
+		elif structures[c]["kind"] == "power_plant":
+			p += int(VITAL["power_plant"]["power"])
 	return p
 
 
@@ -1201,8 +1217,10 @@ func _build_flow() -> void:
 	_rebuild_lure()
 	if planner == null:
 		planner = FlowPlannerScript.new(grid, beacon, _hp_map())
-		if ward.size() > 1:
+		if ward.size() > 1 or not vital_cells().is_empty():
 			for c: Vector2i in ward:
+				planner.goals.append(grid.index_of(c))
+			for c: Vector2i in vital_cells():
 				planner.goals.append(grid.index_of(c))
 			planner.rebuild_static()
 		dist = planner.dist
@@ -1317,14 +1335,83 @@ func _hp_map() -> Dictionary:
 ## these cells, not just the beacon.
 func set_ward(cells: Array[Vector2i]) -> void:
 	ward = {beacon: true}
-	var idx := PackedInt32Array()
 	for c: Vector2i in cells:
 		if grid.in_bounds(c) and grid.is_passable(c):
 			ward[c] = true
-			idx.append(grid.index_of(c))
+	_refresh_goals()
+
+
+## Places one of the city's last blocks (level setup).
+func place_vital(kind: String, anchor: Vector2i) -> void:
+	for q: Vector2i in cells_of(kind, anchor):
+		grid.set_terrain(q, TileGrid.Terrain.OPEN)
+	_place(kind, anchor, true)
+	_refresh_goals()
+
+
+## Every cell of a last block still standing.
+func vital_cells() -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	for c: Vector2i in structures:
+		if VITAL.has(structures[c]["kind"]):
+			out.append_array(cells_of(String(structures[c]["kind"]), c))
+	return out
+
+
+## What the swarm is after: the beacon, the ward and every last block. The
+## flow fields and the Hive measure from these.
+func is_goal(c: Vector2i) -> bool:
+	if ward.has(c):
+		return true
+	var a := anchor_of(c)
+	return a.x >= 0 and VITAL.has(structures[a]["kind"])
+
+
+func _refresh_goals() -> void:
+	var idx := PackedInt32Array()
+	for c: Vector2i in ward:
+		idx.append(grid.index_of(c))
+	for c: Vector2i in vital_cells():
+		idx.append(grid.index_of(c))
 	if planner != null:
 		planner.goals = idx
 	_terrain_changed()
+
+
+func _vital_loss(kind: String) -> String:
+	match kind:
+		"hospital": return "No more survivors will come in."
+		"power_plant": return "Half your guns and lights may go dark."
+		"foundry": return "No more scrap from it at dawn."
+		"water_tower": return "No more repairs at dawn."
+	return ""
+
+
+## Dawn: what the last blocks still standing bring in.
+func _vital_dawn() -> String:
+	var said: Array[String] = []
+	for c: Vector2i in structures.keys():
+		var k: String = structures[c]["kind"]
+		if not VITAL.has(k):
+			continue
+		var v: Dictionary = VITAL[k]
+		if v.has("scrap"):
+			scrap += int(v["scrap"])
+			said.append("Foundry +%d scrap" % int(v["scrap"]))
+		if v.has("crew"):
+			for _j: int in range(int(v["crew"])):
+				crew_names.append(_new_name())
+				crew += 1
+			said.append("a survivor reached the hospital (crew %d)" % crew)
+		if v.has("repair"):
+			for q: Vector2i in structures:
+				var st: Dictionary = structures[q]
+				st["hp"] = minf(float(st["max_hp"]), float(st["hp"]) + float(st["max_hp"]) * float(v["repair"]))
+			said.append("the water tower crews patched the walls")
+	if said.is_empty():
+		return ""
+	var t := ", ".join(said)
+	return " " + t.substr(0, 1).to_upper() + t.substr(1) + "."
 
 
 ## How far the ward reaches from the beacon, in tiles (0 for the beacon alone).
@@ -1410,6 +1497,8 @@ func _sell(c: Vector2i) -> void:
 	if phase != "day" or not structures.has(c):
 		return
 	var st: Dictionary = structures[c]
+	if VITAL.has(st["kind"]):
+		return   # the city's last blocks aren't for sale
 	scrap += floori(float(BUILD[st["kind"]]["cost"]) * float(st["hp"]) / float(st["max_hp"]))
 	_remove_structure(c)
 
@@ -1455,10 +1544,16 @@ func _damage_structure(c: Vector2i, amount: float) -> void:
 	if float(st["hp"]) <= 0.0:
 		var mid := center_of(c)
 		_splats.append({"p": mid, "t": 3.0})
-		messages.append("A %s was destroyed." % st["kind"])
+		var vital: bool = VITAL.has(st["kind"])
+		if vital:
+			messages.append("The %s has fallen! %s" % [VITAL[st["kind"]]["name"], _vital_loss(String(st["kind"]))])
+		else:
+			messages.append("A %s was destroyed." % st["kind"])
 		events.append(["crash", mid])
 		_remove_structure(c)
 		_cheer(mid, 6.0)
+		if vital:
+			_refresh_goals()
 
 
 # --- Waves -------------------------------------------------------------------------
@@ -1522,13 +1617,14 @@ func _end_night() -> void:
 	else:
 		var pay := DAWN_SCRAP + DAWN_SCRAP_PER_NIGHT * night
 		scrap += pay
+		var blocks := _vital_dawn()
 		night += 1
 		phase = "day"
 		_pick_spawn_points()
 		plan_wave()
 		_scatter_finds()
 		_pick_event()
-		messages.append("Dawn: +%d scrap. %d%% of what they saw got back." % [pay, roundi(share * 100.0)])
+		messages.append("Dawn: +%d scrap. %d%% of what they saw got back.%s" % [pay, roundi(share * 100.0), blocks])
 
 
 func _spawn_tick(delta: float) -> void:

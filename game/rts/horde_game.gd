@@ -56,12 +56,10 @@ const MAPS := [
 		"blurb": "The beacon on a rocky plateau ringed by cliffs, with a few ramps up. A good first map."},
 	{"name": "Drowned City", "gen": "generate_city", "seed": 23,
 		"blurb": "A flooded city. The beacon's square sits on an island: five bridges, a maze of streets and houses, a canyon to the north-west. Harder."},
-	{"name": "Hearthfields", "gen": "generate_fields", "seed": 5, "scrap": 400,
-		"blurb": "Test level. An open valley; the beacon heats wide fields round it. Any alien that sets foot in a field hurts the beacon, so wall the whole edge."},
-	{"name": "The Long Line", "gen": "generate_powerline", "seed": 11, "scrap": 400,
-		"blurb": "Test level. Graywell Plateau, but a 30-tile cable runs from the beacon down the west road to a pump. Cut anywhere, the beacon pays."},
-	{"name": "The Old Square", "gen": "generate_square", "seed": 23, "scrap": 400,
-		"blurb": "Test level. The Drowned City, but the beacon keeps the whole square alive. Hold the bridges and streets, not one doorstep."},
+	{"name": "Last Blocks: the Square", "gen": "generate_last_square", "seed": 23, "scrap": 300,
+		"blurb": "Test level. The city has fallen; you hold the island round the beacon square: a hospital, a power plant, a foundry, a water tower. Each has a job. Lose one, lose its job; lose the beacon, lose the city."},
+	{"name": "Last Blocks: the Avenue", "gen": "generate_last_avenue", "seed": 31, "scrap": 300,
+		"blurb": "Test level. A dry quarter of the fallen city. Your last blocks are strung along the main avenue: a long line to hold from north and south."},
 ]
 var _paused := false
 var _speed := 1
@@ -126,6 +124,8 @@ func _new_game(seed: int = -1) -> void:
 	sim.setup(map.grid, map.beacon, _sim_seed, map.water_cells, map.bridge_cells)
 	if not map.ward_cells.is_empty():
 		sim.set_ward(map.ward_cells)
+	for v: Array in map.vitals:
+		sim.place_vital(String(v[0]), v[1])
 	# A long edge to wall: those levels start with more scrap.
 	sim.scrap = float(MAPS[map_index].get("scrap", sim.scrap))
 	_speed = int(Profile.setting("speed"))
@@ -146,7 +146,7 @@ func _new_game(seed: int = -1) -> void:
 	_mm.visible_instance_count = 0
 	camera.position = (Vector2(map.beacon) + Vector2(0.5, 0.5)) * TILE
 	_set_zoom(1)
-	_say("Day 1: wall off everything the beacon powers (the glowing ground), then Enter." if sim.ward.size() > 1 else "Day 1: build, then Enter.")
+	_say("Day 1: the city has fallen. Barricade the streets round your last blocks, then Enter." if not map.vitals.is_empty() else "Day 1: build, then Enter.")
 	_last_phase = sim.phase
 	_refresh_ui()
 
@@ -953,6 +953,8 @@ func _draw_fx() -> void:
 	for c: Vector2i in sim.structures:
 		var kind: String = sim.structures[c]["kind"]
 		var gp := Vector2(c) * TILE + Vector2(8, 8)
+		if Sim.VITAL.has(kind):
+			_draw_vital(c, kind)
 		if kind == "generator":
 			_building(BuildingAtlas.GENERATOR, c, 2)
 			# A puff of exhaust now and then.
@@ -1404,6 +1406,58 @@ func _screenshot() -> void:
 		var path := OS.get_system_dir(OS.SYSTEM_DIR_PICTURES).path_join(name)
 		img.save_png(path)
 		_say("Screenshot saved: %s" % path)
+
+
+const VITAL_COLORS := {"hospital": Color("#d9a07a"), "power_plant": Color("#d8b84a"),
+	"foundry": Color("#a8845c"), "water_tower": Color("#8fb0c4")}
+
+
+## One of the city's last blocks: a big roofed building, its name, its health.
+func _draw_vital(c: Vector2i, kind: String) -> void:
+	var size := Vector2(Sim.footprint(kind)) * TILE
+	var r := Rect2(Vector2(c) * TILE, size)
+	var col: Color = VITAL_COLORS[kind]
+	_fx.draw_rect(Rect2(r.position + Vector2(0, size.y), Vector2(size.x, 4)), Color(0, 0, 0, 0.18))
+	_fx.draw_rect(r, INK)
+	_fx.draw_rect(r.grow(-2), col.darkened(0.25))
+	_fx.draw_rect(Rect2(r.position + Vector2(4, 4), Vector2(size.x - 8, size.y * 0.5 - 4)), col)
+	match kind:
+		"hospital":
+			var m := r.get_center()
+			_fx.draw_rect(Rect2(m - Vector2(3, 10), Vector2(6, 20)), Color("#e8e4dc"))
+			_fx.draw_rect(Rect2(m - Vector2(10, 3), Vector2(20, 6)), Color("#e8e4dc"))
+			_fx.draw_rect(Rect2(m - Vector2(2, 9), Vector2(4, 18)), Color("#c0443a"))
+			_fx.draw_rect(Rect2(m - Vector2(9, 2), Vector2(18, 4)), Color("#c0443a"))
+		"power_plant":
+			for k: int in range(2):
+				var sp := r.position + Vector2(16 + k * 24, 14)
+				_fx.draw_circle(sp, 8.0, INK)
+				_fx.draw_circle(sp, 6.0, Color("#6c7177"))
+				if sim.phase == "night":
+					var ph := fmod(map.time * 0.6 + k * 0.5, 1.0)
+					_fx.draw_circle(sp + Vector2(0, -8 - ph * 14.0), 3.0 + ph * 4.0, Color(0.5, 0.5, 0.5, 0.4 * (1.0 - ph)))
+			_fx.draw_string(ThemeDB.fallback_font, r.get_center() + Vector2(-4, 14), "⚡", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, PLASMA)
+		"foundry":
+			_fx.draw_rect(Rect2(r.position + Vector2(size.x - 16, -10), Vector2(10, 18)), INK)
+			_fx.draw_rect(Rect2(r.position + Vector2(size.x - 14, -8), Vector2(6, 16)), Color("#6c5a48"))
+			_fx.draw_rect(Rect2(r.position + Vector2(10, size.y - 18), Vector2(size.x - 20, 8)), Color("#e07a3a", 0.7 + 0.3 * sin(map.time * 3.0)))
+		"water_tower":
+			var m := r.get_center()
+			_fx.draw_circle(m, size.x * 0.38, INK)
+			_fx.draw_circle(m, size.x * 0.33, col)
+			_fx.draw_circle(m + Vector2(-3, -3), size.x * 0.12, col.lightened(0.3))
+	var name: String = Sim.VITAL[kind]["name"]
+	var font := ThemeDB.fallback_font
+	var tw := font.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+	var tp := Vector2(r.get_center().x - tw / 2, r.position.y - 4)
+	_fx.draw_rect(Rect2(tp + Vector2(-3, -9), Vector2(tw + 6, 12)), Color(0.08, 0.08, 0.1, 0.75))
+	_fx.draw_string(font, tp, name, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, col.lightened(0.35))
+	var st: Dictionary = sim.structures[c]
+	var share := float(st["hp"]) / float(st["max_hp"])
+	if share < 1.0:
+		var bar := Rect2(r.position + Vector2(4, size.y - 6), Vector2(size.x - 8, 4))
+		_fx.draw_rect(bar, INK)
+		_fx.draw_rect(Rect2(bar.position, Vector2(bar.size.x * share, bar.size.y)), Color("#e0503c") if share < 0.35 else Color("#e0c040"))
 
 
 ## Demo scene for screenshots and trailers: `--demo=5` after `--` on the

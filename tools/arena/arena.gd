@@ -5,7 +5,7 @@ extends SceneTree
 ## swarm's mind should move these numbers the right way.
 ##
 ##   godot --headless --path . -s tools/arena/arena.gd -- [bots=turtle,killbox,spread,maze]
-##       [nights=8] [seeds=1] [map=plateau|city|fields|line|square] [immortal=1] [bonus=0] [debrief=0] [out=user://arena.json]
+##       [nights=8] [seeds=1] [map=plateau|city|square|avenue] [immortal=1] [bonus=0] [debrief=0] [out=user://arena.json]
 ##
 ## immortal=1 (the default) gives the beacon its HP back each dawn, so every
 ## night is played and measured even when the bot would have lost.
@@ -54,18 +54,18 @@ func _campaign(bot: String, seed: int, nights: int, map_name: String, immortal: 
 	var map := ColonyMap.new()
 	if map_name == "city":
 		map.generate_city(HordeSim.MAP_W, HordeSim.MAP_H, 23)
-	elif map_name == "fields":
-		map.generate_fields(HordeSim.MAP_W, HordeSim.MAP_H, 5)
-	elif map_name == "line":
-		map.generate_powerline(HordeSim.MAP_W, HordeSim.MAP_H, 11)
 	elif map_name == "square":
-		map.generate_square(HordeSim.MAP_W, HordeSim.MAP_H, 23)
+		map.generate_last_square(HordeSim.MAP_W, HordeSim.MAP_H, 23)
+	elif map_name == "avenue":
+		map.generate_last_avenue(HordeSim.MAP_W, HordeSim.MAP_H, 31)
 	else:
 		map.generate(HordeSim.MAP_W, HordeSim.MAP_H, 11)
 	var sim := HordeSim.new()
 	sim.setup(map.grid, map.beacon, 1000 + seed, map.water_cells, map.bridge_cells)
 	if not map.ward_cells.is_empty():
 		sim.set_ward(map.ward_cells)
+	for v: Array in map.vitals:
+		sim.place_vital(String(v[0]), v[1])
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed
 	var out := {"bot": bot, "seed": seed, "map": map_name, "bonus": bonus, "nights": []}

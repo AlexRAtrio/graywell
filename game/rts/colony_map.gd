@@ -28,16 +28,9 @@ var bridge_cells: Array[Vector2i] = []
 var blown := {}
 var frozen := false
 var _tint := FastNoiseLite.new()
-## What the beacon keeps alive on this level, beyond its own cell: fields or a
-## power line (HordeSim.set_ward). Empty on the classic levels.
+## Ground the beacon keeps alive beyond its own cell (HordeSim.set_ward).
+## No level uses it today; empty.
 var ward_cells: Array[Vector2i] = []
-var _ward := {}          # cell -> "field" or "line" (or "relay"), for drawing
-const FIELD_SOIL := Color("#7a6248")
-const FIELD_ROW := Color("#5f4a35")
-const FIELD_CROP := Color("#6f9a4f")
-const FIELD_EDGE := Color("#4c3b2a")
-const CABLE := Color("#2a2f36")
-const CABLE_GLOW := Color("#7ff6ff")
 
 
 const WATER := 3   # extra ground kind: deep river, impassable (terrain ROCK)
@@ -134,92 +127,54 @@ func generate(width: int, height: int, seed_value: int) -> void:
 	queue_redraw()
 
 
-# --- Ward levels: a big area to defend ----------------------------------------
+# --- Last Blocks: the city has fallen, you hold what's left ------------------
 
-## "Hearthfields": the open valley (the pass), with the colony's heated
-## fields spread round the beacon. Every alien that reaches any field costs
-## the beacon, so the whole field edge, about 70 tiles of it, is the line.
-func generate_fields(width: int, height: int, seed_value: int) -> void:
-	generate_pass(width, height, seed_value)
-	_clear_ward()
-	for y: int in range(beacon.y - 9, beacon.y + 10):
-		for x: int in range(beacon.x - 13, beacon.x + 14):
-			var c := Vector2i(x, y)
-			var off := Vector2(c - beacon) * Vector2(1.0, 1.4)
-			var wob := sin(float(x) * 0.7) * 0.8 + cos(float(y) * 0.9) * 0.8
-			if off.length() <= 12.0 + wob and grid.in_bounds(c) and grid.get_terrain(c) == TileGrid.Terrain.OPEN:
-				_add_ward(c, "field")
-	queue_redraw()
+## The city's last blocks on this level, for the sim to place: [kind, anchor].
+var vitals: Array = []
 
 
-## "The Long Line": Graywell plateau, but the beacon feeds a pumping station
-## out by the old town through a cable along the west road, 30 tiles long.
-## Cut it anywhere and the beacon pays: the plateau gaps are not enough.
-func generate_powerline(width: int, height: int, seed_value: int) -> void:
-	generate(width, height, seed_value)
-	_clear_ward()
-	var y := beacon.y
-	var end_x := beacon.x - 32
-	for x: int in range(end_x, beacon.x):
-		_add_ward(Vector2i(x, y), "line")
-	for dy: int in range(-2, 3):
-		for dx: int in range(-2, 3):
-			if dx * dx + dy * dy <= 5:
-				_add_ward(Vector2i(end_x + dx, y + dy), "relay")
-	queue_redraw()
-
-
-## "The Old Square": the Drowned City, but the beacon keeps the whole square
-## (and the survivors' gardens in it) alive: everything open within 11 tiles.
-## Five bridges and the streets in between, rather than one doorstep.
-func generate_square(width: int, height: int, seed_value: int) -> void:
+## "Last Blocks: the Square": the Drowned City has fallen. You hold the island
+## round the beacon square: the Old Hospital and the Foundry to the west, the
+## Power Plant by the north river, the Water Tower to the south-east. The rest
+## of the city is theirs.
+func generate_last_square(width: int, height: int, seed_value: int) -> void:
 	generate_city(width, height, seed_value)
-	_clear_ward()
-	for y: int in range(beacon.y - 11, beacon.y + 12):
-		for x: int in range(beacon.x - 11, beacon.x + 12):
-			var c := Vector2i(x, y)
-			if Vector2(c - beacon).length() <= 10.5 and grid.in_bounds(c) and grid.get_terrain(c) == TileGrid.Terrain.OPEN and ground[x + y * width] != WATER:
-				_add_ward(c, "field")
+	vitals = []
+	for v: Array in [["hospital", Vector2i(-20, -11)], ["power_plant", Vector2i(7, -11)],
+			["foundry", Vector2i(-20, 7)], ["water_tower", Vector2i(8, 13)]]:
+		_lot(String(v[0]), beacon + Vector2i(v[1]))
 	queue_redraw()
 
 
-func _clear_ward() -> void:
-	ward_cells.clear()
-	_ward.clear()
+## "Last Blocks: the Avenue": a dry quarter of the city, the canals long
+## drained. What's left is strung along the main avenue: a long line to hold
+## from the north and the south.
+func generate_last_avenue(width: int, height: int, seed_value: int) -> void:
+	generate_city(width, height, seed_value)
+	for c: Vector2i in water_cells:
+		grid.set_terrain(c, TileGrid.Terrain.OPEN)
+		ground[c.x + c.y * width] = Ground.ROAD
+	water_cells.clear()
+	bridge_cells.clear()
+	vitals = []
+	for v: Array in [["hospital", Vector2i(-32, -7)], ["foundry", Vector2i(-17, 3)],
+			["power_plant", Vector2i(15, -7)], ["water_tower", Vector2i(30, 3)]]:
+		_lot(String(v[0]), beacon + Vector2i(v[1]))
+	queue_redraw()
 
 
-func _add_ward(c: Vector2i, kind: String) -> void:
-	if not grid.in_bounds(c) or grid.get_terrain(c) != TileGrid.Terrain.OPEN or ground[c.x + c.y * grid.width] == WATER:
-		return
-	if _ward.has(c):
-		return
-	_ward[c] = kind
-	ward_cells.append(c)
-	pines.erase(c)
-
-
-func _draw_ward() -> void:
-	for c: Vector2i in _ward:
-		var p := Vector2(c) * TILE
-		var r := Rect2(p, Vector2(TILE, TILE))
-		match String(_ward[c]):
-			"field":
-				draw_rect(r, FIELD_SOIL)
-				for k: int in [3, 8, 13]:
-					draw_line(p + Vector2(1, k + 0.5), p + Vector2(TILE - 1, k + 0.5), FIELD_ROW)
-					var hv := hash(c * 3 + Vector2i(k, 0))
-					for j: int in range(3):
-						draw_rect(Rect2(p + Vector2(2 + (hv >> j) % 4 + j * 5, k - 1), Vector2(2, 2)), FIELD_CROP)
-				_edges(c, r, func(n: Vector2i) -> bool: return _ward.has(n), FIELD_EDGE, 1.0)
-			"line":
-				draw_rect(Rect2(p + Vector2(0, 6), Vector2(TILE, 4)), CABLE)
-				if (c.x + c.y) % 3 == 0:
-					draw_rect(Rect2(p + Vector2(6, 7), Vector2(3, 2)), CABLE_GLOW)
-			"relay":
-				draw_rect(r, Color("#5a6068"))
-				_edges(c, r, func(n: Vector2i) -> bool: return _ward.has(n) and _ward[n] == "relay", INK, 1.0)
-				if (c.x + c.y) % 2 == 0:
-					draw_rect(Rect2(p + Vector2(5, 5), Vector2(6, 6)), CABLE_GLOW.darkened(0.3))
+## Clears the ground for one of the last blocks (and a yard round it).
+func _lot(kind: String, anchor: Vector2i) -> void:
+	var size := HordeSim.footprint(kind)
+	for y: int in range(-1, size.y + 1):
+		for x: int in range(-1, size.x + 1):
+			var c := anchor + Vector2i(x, y)
+			if not grid.in_bounds(c):
+				continue
+			grid.set_terrain(c, TileGrid.Terrain.OPEN)
+			ground[c.x + c.y * grid.width] = Ground.ROAD
+			pines.erase(c)
+	vitals.append([kind, anchor])
 
 
 func _in_gap(ang: float, r: float, gaps: Array) -> bool:
@@ -502,7 +457,6 @@ func _draw() -> void:
 					draw_rect(r, SNOW_A.lerp(SNOW_B, t))
 					if hv % 9 == 0:
 						draw_rect(Rect2(r.position + Vector2(hv % 13, (hv / 13) % 13), Vector2(2, 1)), SNOW_A.darkened(0.12))
-	_draw_ward()
 	if show_grid:
 		var gc := Color(0, 0, 0, 0.06)
 		for x: int in range(w + 1):

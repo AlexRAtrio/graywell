@@ -1,23 +1,25 @@
 # Graywell
 
-A 2D pixel-art hex defense game built in Godot 4. One keeper holds Relay Beacon 7 against waves of Scrapjacks, each driven by a single **stance meter**.
+A top-down, real-time horde defence game in pixel art, built in Godot 4.7. One keeper and a ring of automatic defences hold a beacon through the night against an alien swarm that comes by the thousand, and that reads your defences and decides when to push, flank or break.
 
-See [docs/design.md](docs/design.md) for the full design brief and milestones.
+See [docs/design.md](docs/design.md) for the design brief and milestones.
 
 ## Running
 
-- **Play:** open the folder in Godot 4.7 (a copy lives in `tools/godot/`, not versioned) and press F5, or run `tools/godot/Godot_v4.7.2-stable_win64.exe --path .`
-- **Play (Windows):** `powershell -ExecutionPolicy Bypass -File .\play.ps1`
+- **Play:** open the folder in Godot 4.7 (a copy lives in `tools/godot/`, not versioned) and press F5, or on Windows run `powershell -ExecutionPolicy Bypass -File .\play.ps1`.
 - **Tests:** `powershell -ExecutionPolicy Bypass -File .\run_tests.ps1` on Windows (short summary; add `-Full` for the whole log, saved to `reports/last_run.log` either way), `GODOT=/path/to/godot ./run_tests.sh` elsewhere. CI runs them on every PR.
+- **Builds:** `.github/workflows/release.yml` makes the Windows and macOS downloads on a `v*` tag (draft GitHub release) or by hand from the Actions tab. `tools/release/export.ps1` makes the same builds locally.
+- **Balance runs:** `tools/balance/balance.gd` plays whole headless campaigns and prints a line per night.
 
 ## Layout
 
-- `core/` pure, deterministic simulation (no nodes, no scene tree, injected RNG only)
-- `config/` every balance number (`balance.json`, `raiders.json`), hot-reloaded in debug builds
-- `game/` Godot presentation layer: reads core state, forwards input as commands
-- `tests/` gdUnit4 suites against `core/`
-- `addons/gdUnit4/` vendored gdUnit4 v6.2.3
+- `core/` the simulation: `horde_sim.gd` (the horde, buildings, nights, economy), `flow_planner.gd` (the swarm's routing), `tile_grid.gd`. No nodes or scene tree.
+- `game/rts/` the game scene (`horde_game.tscn`), map generation, art drawn in code, sound, music and the HUD (`ui/`).
+- `game/spike/topdown_map.gd` the top-down map base the game builds on.
+- `tests/` gdUnit4 suites for `core/` and the HUD.
+- `addons/gdUnit4/` vendored gdUnit4.
+- `docs/archive/` the original turn-based design (v1).
 
 ## Workflow
 
-One branch and one PR per milestone (`m0-skeleton`, `m1-…`). Àlex playtests each milestone before merging.
+One branch and one PR per milestone. Àlex playtests each milestone before merging.

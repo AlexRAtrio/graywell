@@ -6,7 +6,7 @@ config_version=5
 [application]
 
 config/name="Graywell"
-config/description="Hold Relay Beacon 7 against the Scrapjacks."
+config/description="Hold the beacon against the alien horde."
 run/main_scene="res://game/rts/horde_game.tscn"
 config/icon="res://art/icon.png"
 config/version="0.11.0"

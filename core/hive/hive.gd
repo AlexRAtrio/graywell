@@ -1,90 +1,91 @@
 class_name Hive
 extends RefCounted
 ## The swarm's mind above the single alien: what it knows of your defences,
-## how it plans a night, and how its warbands carry the plan out. HordeSim
+## how it plans a night, and how its squads carry the plan out. HordeSim
 ## owns one and calls the hooks below; everything here reads and writes that
 ## sim, so it stays plain data and logic (seeded, headless, testable).
 ##
 ## Layers (see docs/hive.md for where this is going):
 ##   intel     what it knows of your base, tonight's unit mix, its target
-##   warbands  staging, charging, feints, regrouping, spawn drift
+##   director  tonight's doctrine, its squads, the reserve, pivots
 ## Individual aliens (stance, fear, routes) stay in HordeSim.
 
 ## The sim this belongs to. Weak, so the two don't keep each other alive.
 var _sim_ref: WeakRef
 var intel: HiveIntel
-var warbands: HiveWarbands
-## Tonight's moves, in order, for tools and the overlay: {t, what, band,
-## cell, side, size}. Cleared at dusk.
+var director: HiveDirector
+## Tonight's moves, in order, for tools, the overlay and the pivot arrows:
+## {t, what, band, cell, side, size, to}. Cleared at dusk.
 var log: Array[Dictionary] = []
 
 
 func _init(p_sim: HordeSim) -> void:
 	_sim_ref = weakref(p_sim)
 	intel = HiveIntel.new(p_sim)
-	warbands = HiveWarbands.new(p_sim)
+	director = HiveDirector.new(p_sim)
 
 
 ## Dawn: plan tomorrow night's wave (the weather is already picked).
 func plan_night() -> void:
 	intel.adapt_wave()
+	director.plan_night()
 
 
 ## Dusk: the night begins.
 func night_started() -> void:
 	log.clear()
 	intel.night_started()
-	warbands.night_started()
+	director.night_started()
 
 
 ## Every frame at night.
 func tick(delta: float) -> void:
-	warbands.update(delta)
+	director.tick(delta)
+
+
+## Spawns what tonight's releases have due; where the last came in, or (-1, -1).
+func spawn(delta: float) -> Vector2:
+	return director.spawn(delta)
 
 
 ## The night is over; `share` of what was seen got home (0..1).
 func night_ended(share: float) -> void:
 	intel.night_ended(share)
+	director.night_ended()
 
 
-## Records a move ("charge", "regroup", "come again", "shift"). Pure
-## bookkeeping: it never changes what the swarm does.
-func note(what: String, band: int, cell: Vector2i, size: int = 0) -> void:
+## Records a move ("charge", "pivot", "switch tool", "commit", "storm").
+## Pure bookkeeping: it never changes what the swarm does.
+func note(what: String, band: int, cell: Vector2i, size: int = 0, to: Vector2i = Vector2i(-1, -1)) -> void:
 	var sim: HordeSim = _sim_ref.get_ref()
-	log.append({"t": sim._night_time, "what": what, "band": band, "cell": cell, "side": sim._side(cell), "size": size})
+	log.append({"t": sim._night_time, "what": what, "band": band, "cell": cell, "side": sim._side(cell), "size": size, "to": to})
 
 
 ## Alien i is about to die.
 func alien_lost(i: int) -> void:
 	var sim: HordeSim = _sim_ref.get_ref()
-	warbands.lost(sim.group[i], sim.pos[i])
+	director.lost(sim.group[i], sim.pos[i])
 
 
-## Which warband the next spawn joins.
-func pick_band() -> int:
-	return warbands.pick_band()
+func save_state() -> Dictionary:
+	return {"director": director.save_state()}
+
+
+func load_state(d: Dictionary) -> void:
+	director.load_state(d.get("director", {}))
 
 
 ## A summary of what the Hive is thinking, for the debug overlay and tools.
-## Plain data: {bands: [...], marked, intel, reason}.
 func snapshot() -> Dictionary:
 	var sim: HordeSim = _sim_ref.get_ref()
 	var out: Array = []
-	for k: int in range(warbands.bands.size()):
-		var bd: Dictionary = warbands.bands[k]
-		var state := "own way"
-		if float(bd.get("regroup", 0.0)) > 0.0:
-			state = "regrouping"
-		elif int(bd["gathered"]) > 0:
-			state = "massing"
-		elif bool(bd.get("feint", false)):
-			state = "feint"
+	for k: int in range(director.squads.size()):
+		var sq: Dictionary = director.squads[k]
 		out.append({
-			"spawn": sim.spawn_points[k] if k < sim.spawn_points.size() else Vector2i(-1, -1),
-			"stage": bd["cell"] if int(bd["stage"]) >= 0 else Vector2i(-1, -1),
-			"flank": bd.get("flank", Vector2i(-1, -1)),
-			"killbox": bd.get("killbox", Vector2(-1, -1)),
-			"gathered": int(bd["gathered"]), "spawned": int(bd["spawned"]), "lost": int(bd["lost"]),
-			"weight": float(bd["weight"]), "feint": bool(bd.get("feint", false)), "state": state,
+			"role": sq["role"], "state": sq["state"], "sector": sq["sector"],
+			"entry": sq["entry"], "stage": sq["cell"], "killbox": sq.get("killbox", Vector2(-1, -1)),
+			"gathered": int(sq["gathered"]), "spawned": int(sq["spawned"]), "lost": int(sq["lost"]),
+			"planned": int(sq["planned"]), "pivots": int(sq["pivots"]),
 		})
-	return {"bands": out, "marked": intel.marked, "intel": intel._intel_share, "reason": sim.wave_reason}
+	return {"doctrine": director.doctrine, "squads": out, "reserve": director._reserve,
+		"marked": intel.marked, "intel": intel._intel_share, "reason": sim.wave_reason}

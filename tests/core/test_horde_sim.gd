@@ -23,6 +23,7 @@ func _empty_night(sim: HordeSim) -> void:
 	sim._start_night()
 	sim.to_spawn = 0
 	sim._scout_t = 1e9
+	sim.hive.director.squads.clear()
 
 
 func _mean_courage(sim: HordeSim) -> float:
@@ -73,7 +74,7 @@ func test_a_panicking_raider_runs_to_the_edge_and_tells_the_horde() -> void:
 	sim.courage[0] = 0.0
 	sim._set_fleeing(0, true)
 	sim.to_spawn = 1   # keep the night going while it runs
-	sim._spawn_acc = -1e9
+	sim.hive.director.squads.clear()   # nothing released but what the test adds
 	_run(sim, 600)
 	assert_int(sim.n).is_equal(0)
 	assert_int(sim.routs).is_equal(1)
@@ -86,7 +87,7 @@ func test_scouts_report_the_defences_they_see() -> void:
 	sim._build_flow()
 	sim._start_night()
 	sim.to_spawn = 1
-	sim._spawn_acc = -1e9   # only scouts tonight
+	sim.hive.director.squads.clear()   # nothing released but what the test adds   # only scouts tonight
 	var tries := 0
 	while sim._seen.is_empty() and tries < 4000:
 		sim._night_frame(DT)
@@ -196,34 +197,6 @@ func test_free_crew_repair_at_night() -> void:
 	assert_float(float(sim.structures[gun]["hp"])).is_equal(10.0 + HordeSim.REPAIR_RATE * 2.0)
 
 
-func test_a_warband_gathers_outside_the_guns_then_charges_together() -> void:
-	var sim := _sim()
-	sim.night = 2
-	sim._pick_spawn_points()
-	sim._start_night()
-	for band: Dictionary in sim.bands:
-		if band.get("feint", false):
-			band["weight"] = 0.0
-	sim._scout_t = 1e9
-	var k := 0
-	while sim.bands[k].get("feint", false):
-		k += 1
-	assert_int(int(sim.bands[k]["stage"])).is_greater(0)
-	var most := 0
-	var charged := false
-	for _f: int in range(60 * 60):
-		sim._night_frame(DT)
-		most = maxi(most, int(sim.bands[k]["gathered"]))
-		for m: String in sim.messages:
-			if m.contains("charging"):
-				charged = true
-		sim.messages.clear()
-		if charged:
-			break
-	assert_int(most).is_greater_equal(15)
-	assert_bool(charged).is_true()
-
-
 func test_spitters_go_for_the_generator_first() -> void:
 	var sim := _sim()
 	sim.scrap = 1000.0
@@ -232,7 +205,7 @@ func test_spitters_go_for_the_generator_first() -> void:
 	assert_int(sim._sabotage_rank(Vector2i(30, 32))).is_less(sim._sabotage_rank(Vector2i(31, 34)))
 	sim._start_night()
 	sim.to_spawn = 1
-	sim._spawn_acc = -1e9
+	sim.hive.director.squads.clear()   # nothing released but what the test adds
 	sim._scout_t = 1e9
 	sim._add_raider(Vector2(26, 32))
 	sim.kind[0] = 2
@@ -241,19 +214,6 @@ func test_spitters_go_for_the_generator_first() -> void:
 		sim._type_actions(0, 2, sim.bucket_of[0])
 	assert_bool(sim.structures.has(Vector2i(30, 32))).is_false()
 	assert_bool(sim.structures.has(Vector2i(31, 34))).is_true()
-
-
-func test_from_night_two_one_warband_feints_while_the_others_mass() -> void:
-	var sim := _sim()
-	sim.night = 3
-	sim._pick_spawn_points()
-	sim._start_night()
-	var feints := 0
-	for band: Dictionary in sim.bands:
-		if band.get("feint", false):
-			feints += 1
-			assert_int(int(band["stage"])).is_equal(-1)
-	assert_int(feints).is_equal(1)
 
 
 func test_the_swarm_remembers_a_catapult_and_marks_it() -> void:
@@ -272,7 +232,7 @@ func _one_alien(at: Vector2) -> HordeSim:
 	var sim := _sim()
 	sim._start_night()
 	sim.to_spawn = 0
-	sim._spawn_acc = -1e9
+	sim.hive.director.squads.clear()   # nothing released but what the test adds
 	sim._scout_t = 1e9
 	sim._add_raider(at)
 	sim.kind[0] = 0
@@ -350,7 +310,7 @@ func test_blowing_a_bridge_closes_it_and_drowns_whoever_is_on_it() -> void:
 	sim.scrap = 100.0
 	sim._start_night()
 	sim.to_spawn = 0
-	sim._spawn_acc = -1e9
+	sim.hive.director.squads.clear()   # nothing released but what the test adds
 	sim._add_raider(Vector2(20, 10))
 	assert_bool(sim.blow_bridge(Vector2i(20, 11))).is_true()
 	assert_int(sim.n).is_equal(0)
@@ -478,30 +438,6 @@ func test_solid_walls_block_the_guns_sight() -> void:
 	assert_bool(sim._sight(gun, Vector2(36, 10))).is_true()
 
 
-func test_a_massacre_makes_the_band_pull_back_and_come_again() -> void:
-	var sim := _sim()
-	sim.night = 2
-	sim._start_night()
-	for k: int in range(40):
-		sim._add_raider(Vector2(sim.spawn_points[0]))
-		sim.group[sim.n - 1] = 0
-	var b: Dictionary = sim.bands[0]
-	b["recent"] = HordeSim.REGROUP_LOSS + 1.0
-	sim._update_bands(0.1)
-	assert_float(float(b["regroup"])).is_greater(0.0)
-	var back := 0
-	for i: int in range(sim.n):
-		if sim.holding[i] == 3:
-			back += 1
-	assert_int(back).is_greater_equal(40)
-	sim._update_bands(HordeSim.REGROUP_MAX)
-	var again := 0
-	for i: int in range(sim.n):
-		if sim.holding[i] == 0 and sim.courage[i] >= 0.8:
-			again += 1
-	assert_int(again).is_greater_equal(40)
-
-
 func test_the_keeper_mans_a_gun_by_standing_at_it() -> void:
 	var sim := _sim()
 	sim.scrap = 1000.0
@@ -516,23 +452,6 @@ func test_the_keeper_mans_a_gun_by_standing_at_it() -> void:
 	assert_bool(sim.keeper_mans(gun)).is_false()
 
 
-func test_a_killbox_becomes_known_and_routes_bend() -> void:
-	var sim := _sim()
-	sim.night = 2
-	sim._start_night()
-	for k: int in range(40):
-		sim._add_raider(Vector2(sim.spawn_points[0]))
-		sim.group[sim.n - 1] = 0
-	var box := Vector2(sim.beacon) + Vector2(12, 0)
-	var b: Dictionary = sim.bands[0]
-	b["recent"] = HordeSim.REGROUP_LOSS + 1.0
-	b["where"] = box * 40.0
-	b["wn"] = 40.0
-	var before: float = sim.planner.known[sim.grid.index_of(Vector2i(box))]
-	sim._update_bands(0.1)
-	assert_float(sim.planner.known[sim.grid.index_of(Vector2i(box))]).is_greater(before + 4.0)
-
-
 func test_rock_blocks_sight_too() -> void:
 	var sim := HordeSim.new()
 	var g := TileGrid.new(HordeSim.MAP_W, HordeSim.MAP_H)
@@ -541,37 +460,3 @@ func test_rock_blocks_sight_too() -> void:
 	sim.solid_walls = true
 	assert_bool(sim._sight(Vector2i(30, 10), Vector2(36, 10))).is_false()
 	assert_bool(sim._sight(Vector2i(30, 12), Vector2(36, 12))).is_true()
-
-
-func test_after_a_killbox_the_band_comes_from_another_side() -> void:
-	var sim := _sim()
-	sim.night = 3
-	sim._start_night()
-	var box := Vector2(sim.beacon) + Vector2(8, 0)   # killbox east of the beacon
-	for k: int in range(60):
-		sim._add_raider(box + Vector2(4, float(k % 5) - 2.0))
-		sim.group[sim.n - 1] = 0
-	var b: Dictionary = sim.bands[0]
-	b["recent"] = HordeSim.REGROUP_LOSS + 1.0
-	b["where"] = box * 40.0
-	b["wn"] = 40.0
-	sim._update_bands(0.1)
-	assert_bool(b.has("flank")).is_true()
-	var ang := (Vector2(b["flank"]) - Vector2(sim.beacon)).angle()
-	assert_float(absf(angle_difference(ang, 0.0))).is_greater(HordeSim.FLANK_AVOID - 0.01)
-	# Walking there: after a while the band is nearer the flank than it was.
-	var before := 0.0
-	var m := 0
-	for i: int in range(sim.n):
-		if sim.holding[i] == 3:
-			before += sim.pos[i].distance_to(Vector2(b["flank"]))
-			m += 1
-	for _s: int in range(1500):   # 25 s at 60 fps
-		sim._night_frame(1.0 / 60.0)
-	var after := 0.0
-	var m2 := 0
-	for i: int in range(sim.n):
-		if sim.holding[i] == 3:
-			after += sim.pos[i].distance_to(Vector2(b["flank"]))
-			m2 += 1
-	assert_float(after / maxf(1, m2)).is_less(before / maxf(1, m) * 0.7)

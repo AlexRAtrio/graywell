@@ -948,6 +948,21 @@ func _draw_fx() -> void:
 				var pulse := 0.5 + 0.5 * sin(map.time * 5.0)
 				_fx.draw_arc(mp, (2.5 + pulse * 0.5) * TILE, 0.0, TAU, 40, Color(0.9, 0.3, 0.6, 0.35 + 0.3 * pulse), 1.5)
 				_fx.draw_string(ThemeDB.fallback_font, mp + Vector2(-20, -3.2 * TILE), "massing: %d" % g, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#ff9ad0"))
+		# A squad changing its plan: an arrow from where it failed to where
+		# it's going now, for a few seconds.
+		for m: Dictionary in sim.hive.log:
+			var age: float = sim._night_time - float(m["t"])
+			var to: Vector2i = m["to"]
+			if m["what"] != "pivot" or age > 3.0 or to.x < 0:
+				continue
+			var fade := 1.0 - age / 3.0
+			var a := Vector2(m["cell"]) * TILE + Vector2(8, 8)
+			var b := Vector2(to) * TILE + Vector2(8, 8)
+			var tip := a.lerp(b, minf(1.0, 0.35 + age * 0.4))
+			var col := Color(1.0, 0.55, 0.2, 0.85 * fade)
+			_fx.draw_line(a, tip, col, 3.0)
+			var dir := (b - a).normalized()
+			_fx.draw_colored_polygon(PackedVector2Array([tip + dir * 9.0, tip - dir * 3.0 + dir.orthogonal() * 7.0, tip - dir * 3.0 - dir.orthogonal() * 7.0]), col)
 	# Caches and stranded survivors, by day and night.
 	for cache: Dictionary in sim.caches:
 		var cp := Vector2(cache["cell"]) * TILE + Vector2(8, 8)

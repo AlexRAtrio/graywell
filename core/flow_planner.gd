@@ -136,14 +136,15 @@ func plan(break_cost: float, danger_weight: float) -> PackedVector2Array:
 
 
 ## Dijkstra from the goal: cost[x] is what a raider on x still has to pay.
-func costs_to_goal(enter: PackedFloat32Array) -> PackedFloat32Array:
+## `source` (default: the goal) is where the costs are counted from.
+func costs_to_goal(enter: PackedFloat32Array, source: Vector2i = Vector2i(-1, -1)) -> PackedFloat32Array:
 	var count := grid.cell_count()
 	var cost := PackedFloat32Array()
 	cost.resize(count)
 	cost.fill(INF)
 	var hc := PackedFloat32Array()
 	var hi := PackedInt32Array()
-	var start := grid.index_of(goal)
+	var start := grid.index_of(goal if source.x < 0 else source)
 	cost[start] = 0.0
 	hc.append(0.0)
 	hi.append(start)

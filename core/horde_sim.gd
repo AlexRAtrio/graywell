@@ -591,6 +591,7 @@ func save_state() -> Dictionary:
 		"known": planner.known, "witnessed": planner.witnessed,
 		"day_hours": day_hours, "sites": sites.duplicate(true), "expeditions": expeditions.duplicate(true),
 		"event": event, "nests_burned": nests_burned, "solid_walls": solid_walls,
+		"hive_memory": hive.memory.save_state(),
 	}
 
 
@@ -654,6 +655,7 @@ func load_state(d: Dictionary) -> void:
 	expeditions.assign(d.get("expeditions", []))
 	event = String(d.get("event", ""))
 	nests_burned = int(d.get("nests_burned", 0))
+	hive.memory.load_state(d.get("hive_memory", {}))
 	_recompute_power()
 	structures_changed = true
 
@@ -1283,6 +1285,7 @@ func _repair(c: Vector2i) -> void:
 	if phase != "day" or cost <= 0 or scrap < cost:
 		return
 	scrap -= cost
+	hive.memory.repaired(float(structures[c]["max_hp"]) - float(structures[c]["hp"]))
 	structures[c]["hp"] = structures[c]["max_hp"]
 	_repath_dirty = true
 
@@ -1331,6 +1334,7 @@ func _remove_structure_only(c: Vector2i) -> void:
 func _damage_structure(c: Vector2i, amount: float) -> void:
 	var st: Dictionary = structures[c]
 	st["hp"] = float(st["hp"]) - amount
+	hive.memory.structure_hit(c, amount, st["kind"], float(st["hp"]) <= 0.0)
 	if float(st["hp"]) <= 0.0:
 		_splats.append({"p": Vector2(c), "t": 3.0})
 		messages.append("A %s was destroyed." % st["kind"])
@@ -1721,6 +1725,7 @@ func _step(from: int, to: int, dt: float) -> void:
 		var ncy := clampi(roundi(np.y), 0, MAP_H - 1)
 		if mines.has(Vector2i(ncx, ncy)):
 			mines.erase(Vector2i(ncx, ncy))
+			hive.memory.mine_found(Vector2i(ncx, ncy))
 			_relocate(i, np)
 			_explode(Vector2(ncx, ncy), float(BUILD["mine"]["radius"]), 2.0)
 			continue
@@ -2361,6 +2366,7 @@ func _side(c: Vector2i) -> String:
 
 func _scout_look(p: Vector2) -> void:
 	hive.intel._scout_look(p)
+	hive.memory.scout_look(p)
 
 
 func _impact(at: Vector2) -> void:
@@ -2498,13 +2504,16 @@ func use_ability(name: String, at: Vector2) -> bool:
 			for c: Vector2i in structures:
 				if Vector2(c).distance_to(kp) <= r:
 					var st: Dictionary = structures[c]
+					var was := float(st["hp"])
 					st["hp"] = minf(float(st["max_hp"]), float(st["hp"]) + float(st["max_hp"]) * float(spec["share"]))
+					hive.memory.repaired(float(st["hp"]) - was)
 					fixed += 1
 			if fixed == 0:
 				return false
 			_repath_dirty = true
 			_blasts.append({"p": kp, "t": 0.0, "r": r})
 	cooldowns[name] = float(spec["cooldown"])
+	hive.memory.ability_used(name, at)
 	return true
 
 

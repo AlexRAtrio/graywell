@@ -8,12 +8,15 @@ extends RefCounted
 ## Layers (see docs/hive.md for where this is going):
 ##   intel     what it knows of your base, tonight's unit mix, its target
 ##   director  tonight's doctrine, its squads, the reserve, pivots
+##   memory    what it has learned across nights: your base by sector, its
+##             attempts and how they went, your habits as keeper
 ## Individual aliens (stance, fear, routes) stay in HordeSim.
 
 ## The sim this belongs to. Weak, so the two don't keep each other alive.
 var _sim_ref: WeakRef
 var intel: HiveIntel
 var director: HiveDirector
+var memory: HiveMemory
 ## Tonight's moves, in order, for tools, the overlay and the pivot arrows:
 ## {t, what, band, cell, side, size, to}. Cleared at dusk.
 var log: Array[Dictionary] = []
@@ -23,6 +26,7 @@ func _init(p_sim: HordeSim) -> void:
 	_sim_ref = weakref(p_sim)
 	intel = HiveIntel.new(p_sim)
 	director = HiveDirector.new(p_sim)
+	memory = HiveMemory.new(p_sim)
 
 
 ## Dawn: plan tomorrow night's wave (the weather is already picked).
@@ -36,11 +40,13 @@ func night_started() -> void:
 	log.clear()
 	intel.night_started()
 	director.night_started()
+	memory.night_started()
 
 
 ## Every frame at night.
 func tick(delta: float) -> void:
 	director.tick(delta)
+	memory.tick(delta)
 
 
 ## Spawns what tonight's releases have due; where the last came in, or (-1, -1).
@@ -52,6 +58,7 @@ func spawn(delta: float) -> Vector2:
 func night_ended(share: float) -> void:
 	intel.night_ended(share)
 	director.night_ended()
+	memory.night_ended(share)
 
 
 ## Records a move ("charge", "pivot", "switch tool", "commit", "storm").
@@ -65,6 +72,7 @@ func note(what: String, band: int, cell: Vector2i, size: int = 0, to: Vector2i =
 func alien_lost(i: int) -> void:
 	var sim: HordeSim = _sim_ref.get_ref()
 	director.lost(sim.group[i], sim.pos[i])
+	memory.alien_lost(sim.pos[i])
 
 
 func save_state() -> Dictionary:

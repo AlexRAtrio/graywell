@@ -1,8 +1,10 @@
 extends Node2D
 ## F9: a developer's view of the swarm's mind. On the map: the danger the
-## Hive knows (red cells), each squad's way in, staging ring and where it
-## failed, and the defence it targets. In a panel at the top right: tonight's
-## doctrine, squads and moves. Reads HordeSim.hive and the
+## Hive knows (red cells), what it remembers of your base by sector (the
+## wedges round the beacon: fire F, wall layers W, how sure it is), each
+## squad's way in, staging ring and where it failed, and the defence it
+## targets. In a panel at the top right: tonight's doctrine, squads and
+## moves, the last dawn debrief and the keeper's habits. Reads HordeSim.hive and the
 ## planner's danger maps; changes nothing.
 
 const TILE := TopdownMap.TILE
@@ -96,9 +98,10 @@ func _draw() -> void:
 		return
 	for h: Array in _heat:
 		draw_rect(h[0], Color(1.0, 0.15, 0.1, float(h[1])))
+	var font := ThemeDB.fallback_font
+	_draw_memory(sim, font)
 	if sim.phase != "night":
 		return
-	var font := ThemeDB.fallback_font
 	var snap := sim.hive.snapshot()
 	var squads: Array = snap["squads"]
 	for k: int in range(squads.size()):
@@ -124,6 +127,29 @@ func _draw() -> void:
 	var marked: Vector2i = snap["marked"]
 	if sim.structures.has(marked):
 		_tag(font, _at(marked) + Vector2(0, 22), "target", Color(1, 0.35, 0.4))
+
+
+## The Hive's picture of your base: one wedge per sector round the beacon,
+## redder the deadlier it thinks it is, more solid the surer it is.
+func _draw_memory(sim: HordeSim, font: Font) -> void:
+	var m := sim.hive.memory
+	var c := _at(sim.beacon)
+	var r := 11.0 * TILE   # drawn close in, so it fits the screen; it covers 32 tiles
+	var step := TAU / HiveMemory.SECTORS
+	for k: int in range(HiveMemory.SECTORS):
+		var s := m.sector(k)
+		var conf := float(s["conf"])
+		# Godot's angles start east and go clockwise on screen; sector 0 is north.
+		var mid := float(k) * step - PI / 2.0
+		var a0 := mid - step / 2.0
+		draw_line(c, c + Vector2.from_angle(a0) * r, Color(1, 1, 1, 0.12), 1.0)
+		if conf <= 0.0:
+			continue
+		var danger := clampf((float(s["fire"]) + float(s["kill_rate"]) * 0.5 + float(s["mines"])) / 12.0, 0.0, 1.0)
+		var col := Color(0.4, 1.0, 0.5).lerp(Color(1.0, 0.25, 0.2), danger)
+		draw_arc(c, r, a0 + 0.03, a0 + step - 0.03, 16, Color(col, 0.25 + 0.65 * conf), 4.0)
+		var walls := "" if int(s["walls"]) == 0 else "  W%d" % int(s["walls"])
+		_tag(font, c + Vector2.from_angle(mid) * (r + 14.0), "%d%%  F%.0f%s" % [roundi(conf * 100.0), float(s["fire"]), walls], Color(col, 0.6 + 0.4 * conf))
 
 
 func _at(c: Vector2i) -> Vector2:
@@ -154,6 +180,14 @@ func _panel_text(sim: HordeSim) -> String:
 			var col := BAND_COLORS[k % BAND_COLORS.size()].to_html(false)
 			var where := sim._side(q["stage"]) if Vector2i(q["stage"]).x >= 0 else "?"
 			t += "[color=#%s]S%d[/color] %s, %s, %s.  Lost %d of %d.\n" % [col, k, q["role"], where, q["state"], q["lost"], q["spawned"]]
+	var lines: Array[String] = sim.hive.memory.debrief_lines
+	if not lines.is_empty():
+		t += "\n[b]Last dawn[/b]\n[color=#9aa38a]%s[/color]\n" % "\n".join(lines)
+	var h := sim.hive.memory.habits()
+	if int(h["nights"]) > 0:
+		t += "Keeper: answers first %s, flares %.1f/night, builds where hit x%s.\n" % [
+			"-" if float(h["answers_first"]) < 0.0 else "%d%%" % roundi(float(h["answers_first"]) * 100.0),
+			maxf(0.0, float(h["flares"])), "-" if float(h["reinforces_hit"]) < 0.0 else "%.1f" % float(h["reinforces_hit"])]
 	t += "\n[b]Tonight's moves[/b]\n"
 	var log: Array[Dictionary] = sim.hive.log
 	if log.is_empty():

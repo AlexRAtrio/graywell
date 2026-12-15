@@ -5,12 +5,15 @@ extends SceneTree
 ## swarm's mind should move these numbers the right way.
 ##
 ##   godot --headless --path . -s tools/arena/arena.gd -- [bots=turtle,killbox,spread,maze]
-##       [nights=8] [seeds=1] [map=plateau|city] [immortal=1] [bonus=0] [out=user://arena.json]
+##       [nights=8] [seeds=1] [map=plateau|city] [immortal=1] [bonus=0] [debrief=0] [out=user://arena.json]
 ##
 ## immortal=1 (the default) gives the beacon its HP back each dawn, so every
 ## night is played and measured even when the bot would have lost.
 ## bonus=N gives the bot N extra scrap each day: the stock bots are weak, and
 ## a stronger base shows more of how the swarm plays against real defences.
+##
+## debrief=1 also prints the Hive's dawn debrief ("What the Hive learned")
+## after each night; it is saved either way.
 ##
 ## Per night it prints and saves:
 ##   beacon      damage the swarm did to the beacon
@@ -29,7 +32,7 @@ const MAX_NIGHT_SECONDS := 600.0
 
 func _initialize() -> void:
 	var args := {"bots": "turtle,killbox,spread,maze", "nights": "8", "seeds": "1", "map": "plateau",
-		"immortal": "1", "bonus": "0", "out": "user://arena.json"}
+		"immortal": "1", "bonus": "0", "out": "user://arena.json", "debrief": "0"}
 	for a: String in OS.get_cmdline_user_args():
 		var kv := a.split("=")
 		if kv.size() == 2:
@@ -37,7 +40,7 @@ func _initialize() -> void:
 	var runs: Array = []
 	for bot: String in String(args["bots"]).split(","):
 		for seed: int in range(int(args["seeds"])):
-			runs.append(_campaign(bot, seed, int(args["nights"]), String(args["map"]), args["immortal"] == "1", float(args["bonus"])))
+			runs.append(_campaign(bot, seed, int(args["nights"]), String(args["map"]), args["immortal"] == "1", float(args["bonus"]), args["debrief"] == "1"))
 	_summary(runs)
 	var f := FileAccess.open(String(args["out"]), FileAccess.WRITE)
 	if f != null:
@@ -47,7 +50,7 @@ func _initialize() -> void:
 	quit()
 
 
-func _campaign(bot: String, seed: int, nights: int, map_name: String, immortal: bool, bonus: float) -> Dictionary:
+func _campaign(bot: String, seed: int, nights: int, map_name: String, immortal: bool, bonus: float, debrief: bool) -> Dictionary:
 	var map := ColonyMap.new()
 	if map_name == "city":
 		map.generate_city(HordeSim.MAP_W, HordeSim.MAP_H, 23)
@@ -114,6 +117,10 @@ func _campaign(bot: String, seed: int, nights: int, map_name: String, immortal: 
 			sim._end_night()
 		elif sim.phase == "night":
 			break
+		if sim.hive.memory.debrief_lines.size() > 0 and debrief:
+			for l: String in sim.hive.memory.debrief_lines:
+				print("           ", l)
+		row["debrief"] = sim.hive.memory.debrief_lines.duplicate()
 	out["seconds_real"] = (Time.get_ticks_msec() - start) / 1000.0
 	map.free()
 	return out

@@ -12,6 +12,7 @@ var grid: TileGrid
 var ground := PackedByteArray()
 var pines := {}          # cell -> true (passable, drawn as trees)
 var structures := {}     # cell -> {kind, hp, max_hp}: what the player built
+var parts := {}          # extra cells of multi-tile buildings -> their anchor
 var beacon := Vector2i.ZERO
 var time := 0.0
 

@@ -168,7 +168,9 @@ func test_they_strike_where_the_scouts_bled_least() -> void:
 	d.squads[bad]["lost"] = 6
 	d.squads[good]["lost"] = 1
 	d.tick(0.016)
-	assert_str(String(d.squads[k]["state"])).is_equal("assault")
+	# They run round, bunch up out of range for a moment, and go in as one.
+	assert_str(String(d.squads[k]["state"])).is_equal("marching")
+	assert_str(String(d.squads[k]["go"])).is_equal("massed")
 	assert_int(int(d.squads[k]["sector"])).is_equal(int(d.squads[good]["sector"]))
 	assert_float(float(d.squads[k]["speed"])).is_greater(1.0)
 	assert_int(d._reserve).is_less(100)       # backed by the reserve
@@ -241,3 +243,29 @@ func test_late_in_the_night_the_rest_storms() -> void:
 	assert_int(storm.size()).is_equal(1)
 	assert_int(d._reserve).is_equal(0)
 	assert_int(d._queued()).is_equal(sim.to_spawn)
+
+
+func test_a_broken_wall_brings_the_reserve_through_the_gap() -> void:
+	var sim := _night("hammer")
+	var d := sim.hive.director
+	d._reserve = 200
+	var k := _slaughter(sim, Vector2(sim.beacon) + Vector2(10, 0), 20)
+	d.squads[k]["state"] = "assault"
+	var east := Vector2i(int(sim.beacon.x) + 8, sim.beacon.y)
+	d._aim(d.squads[k], 3)
+	d.squads[k]["state"] = "assault"
+	sim._place("wall", east, true)
+	sim._damage_structure(east, 1e6)
+	assert_int(d._reserve).is_less(200)
+	assert_bool(sim.messages.any(func(m: String) -> bool: return m.contains("gap"))).is_true()
+
+
+func test_it_goes_back_to_the_doctrine_that_hurt_you() -> void:
+	var sim := _night("hammer")
+	var d := sim.hive.director
+	d.history.assign([
+		{"night": 1, "doctrine": "probe", "damage": 0, "taken": 0},
+		{"night": 2, "doctrine": "pincer", "damage": 30, "taken": 6},
+		{"night": 3, "doctrine": "hammer", "damage": 0, "taken": 0},
+		{"night": 4, "doctrine": "probe_exploit", "damage": 0, "taken": 1}])
+	assert_str(d._learned_doctrine("probe_exploit")).is_equal("pincer")

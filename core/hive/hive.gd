@@ -68,6 +68,12 @@ func note(what: String, band: int, cell: Vector2i, size: int = 0, to: Vector2i =
 	log.append({"t": sim._night_time, "what": what, "band": band, "cell": cell, "side": sim._side(cell), "size": size, "to": to})
 
 
+## A building of `kind` at c was just destroyed.
+func structure_lost(c: Vector2i, kind: String) -> void:
+	if kind == "wall":
+		director.breach(c)
+
+
 ## Alien i is about to die.
 func alien_lost(i: int) -> void:
 	var sim: HordeSim = _sim_ref.get_ref()

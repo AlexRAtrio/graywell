@@ -460,3 +460,81 @@ func test_rock_blocks_sight_too() -> void:
 	sim.solid_walls = true
 	assert_bool(sim._sight(Vector2i(30, 10), Vector2(36, 10))).is_false()
 	assert_bool(sim._sight(Vector2i(30, 12), Vector2(36, 12))).is_true()
+
+
+func test_a_catapult_covers_two_by_two_tiles() -> void:
+	var sim := _sim()
+	sim.scrap = 1000.0
+	var c := Vector2i(40, 20)
+	assert_bool(sim.can_place("catapult", c)).is_true()
+	sim._place("catapult", c)
+	for q: Vector2i in [c, c + Vector2i(1, 0), c + Vector2i(0, 1), c + Vector2i(1, 1)]:
+		assert_bool(sim.occupied(q)).is_true()
+		assert_int(sim.grid.get_terrain(q)).is_equal(TileGrid.Terrain.WALL)
+		assert_that(sim.anchor_of(q)).is_equal(c)
+	assert_bool(sim.structures.has(c + Vector2i(1, 1))).is_false()   # listed once, under its anchor
+	assert_that(sim.catapults[-1]["pos"]).is_equal(Vector2(40.5, 20.5))
+	# Nothing else can go on any of its cells, nor a catapult overlapping it.
+	assert_bool(sim.can_place("wall", c + Vector2i(1, 1))).is_false()
+	assert_bool(sim.can_place("catapult", c + Vector2i(1, 1))).is_false()
+	assert_bool(sim.can_place("catapult", c + Vector2i(-1, -1))).is_false()
+	# Too close to the beacon if any of its cells is.
+	assert_bool(sim.can_place("catapult", sim.beacon + Vector2i(-2, -2))).is_false()
+
+
+func test_hitting_any_catapult_cell_damages_it_and_destroying_it_frees_them_all() -> void:
+	var sim := _sim()
+	sim.scrap = 1000.0
+	var c := Vector2i(40, 20)
+	sim._place("catapult", c)
+	var max_hp := float(sim.structures[c]["max_hp"])
+	sim._damage_structure(c + Vector2i(1, 1), 10.0)
+	assert_float(float(sim.structures[c]["hp"])).is_equal_approx(max_hp - 10.0, 0.001)
+	# The planner sees every cell as a building to break through.
+	sim._build_flow()
+	assert_bool(sim.planner.structure_hp.has(c + Vector2i(1, 0))).is_true()
+	sim._damage_structure(c + Vector2i(0, 1), 1e6)
+	assert_bool(sim.structures.has(c)).is_false()
+	assert_bool(sim.parts.is_empty()).is_true()
+	for q: Vector2i in HordeSim.cells_of("catapult", c):
+		assert_int(sim.grid.get_terrain(q)).is_equal(TileGrid.Terrain.OPEN)
+
+
+func test_a_sapper_blast_hits_a_catapult_once() -> void:
+	var sim := _sim()
+	sim.scrap = 1000.0
+	var c := Vector2i(40, 20)
+	sim._place("catapult", c)
+	sim.structures[c]["hp"] = 1000.0
+	sim._sapper_blast(Vector2(40.5, 20.5))
+	assert_float(float(sim.structures[c]["hp"])).is_equal_approx(1000.0 - HordeSim.SAPPER_DAMAGE, 0.001)
+
+
+func test_crew_and_keeper_man_a_catapult_from_beside_it() -> void:
+	var sim := _sim()
+	sim.scrap = 1000.0
+	sim.crew = 1
+	var c := Vector2i(40, 20)
+	sim._place("catapult", c)
+	assert_bool(sim.toggle_crew(c + Vector2i(1, 1))).is_true()   # click any of its cells
+	assert_bool(sim.manned.has(c)).is_true()
+	var spot := sim.post_spot(c, Vector2i(45, 25))
+	assert_that(spot).is_equal(c + Vector2i(2, 2))
+	sim.keeper["pos"] = Vector2(spot)
+	sim.keeper_post = c
+	assert_bool(sim.keeper_mans(c)).is_true()
+	# Sell by clicking a non-anchor cell.
+	sim._sell(c + Vector2i(1, 0))
+	assert_bool(sim.occupied(c + Vector2i(1, 1))).is_false()
+
+
+func test_a_catapult_survives_a_save_and_load() -> void:
+	var sim := _sim()
+	sim.scrap = 1000.0
+	var c := Vector2i(40, 20)
+	sim._place("catapult", c)
+	var d := sim.save_state()
+	var sim2 := _sim()
+	sim2.load_state(d)
+	assert_that(sim2.anchor_of(c + Vector2i(1, 1))).is_equal(c)
+	assert_int(sim2.catapults.size()).is_equal(1)

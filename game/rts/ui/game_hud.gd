@@ -663,7 +663,8 @@ func _refresh_tip() -> void:
 		if tags.size() > 0:
 			title += "  (" + ", ".join(tags) + ")"
 		text = "Health %d/%d\n%s" % [sim.hp[i], (HordeSim.WARLORD_HP if sim.boss[i] != 0 else HordeSim.TYPE_HP[k]), "Never panics; rallies the swarm. Kill it and they break." if sim.boss[i] != 0 else ALIEN_BLURBS[k]]
-	elif on_map and sim.structures.has(c):
+	elif on_map and sim.occupied(c):
+		c = sim.anchor_of(c)
 		var st: Dictionary = sim.structures[c]
 		var kind: String = st["kind"]
 		title = KIND_NAMES.get(kind, kind)

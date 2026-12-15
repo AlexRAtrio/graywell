@@ -124,6 +124,7 @@ func _new_game(seed: int = -1) -> void:
 	_anims.clear()
 	_shake = 0.0
 	map.structures = sim.structures
+	map.parts = sim.parts
 	if c_t.size() == CORPSE_MAX:
 		c_t.fill(-1.0)
 	add_child(_fx)
@@ -498,6 +499,7 @@ func load_game(file: String) -> bool:
 	sim.load_state(d["sim"])
 	sim.messages.clear()
 	map.structures = sim.structures
+	map.parts = sim.parts
 	map.blown = sim.blown
 	map.queue_redraw()
 	_last_phase = sim.phase
@@ -870,8 +872,14 @@ func _draw_upgrade_look(kind: String, c: Vector2i, gp: Vector2) -> void:
 ## A building sprite on cell c; big machines (scale 2) spill over the
 ## cells round them, standing on their own.
 func _building(k: int, c: Vector2i, scale: int = 1) -> void:
+	_building_at(k, Vector2(c), scale)
+
+
+## A building sprite centred on a point in tile coordinates (the middle of a
+## multi-tile footprint).
+func _building_at(k: int, mid: Vector2, scale: int = 1) -> void:
 	var sz := 20.0 * scale
-	var at := Vector2(c) * TILE + Vector2(8, 8) - Vector2(sz / 2.0, sz / 2.0 + 2.0 * scale)
+	var at := mid * TILE + Vector2(8, 8) - Vector2(sz / 2.0, sz / 2.0 + 2.0 * scale)
 	_fx.draw_texture_rect_region(_buildings, Rect2(at, Vector2(sz, sz)), BuildingAtlas.region(k))
 
 
@@ -942,7 +950,7 @@ func _draw_fx() -> void:
 			_fx.draw_circle(gp + Vector2(10, -26 - ph * 10.0), 2.0 + ph * 3.0, Color(0.4, 0.4, 0.4, 0.4 * (1.0 - ph)))
 		if Sim.POWER_USE.has(kind) and not sim.is_powered(c):
 			_fx.draw_string(ThemeDB.fallback_font, gp + Vector2(-3, -9), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#ff5a3a"))
-		if sim.manned.has(c):
+		if sim.manned.has(c) and kind != "catapult":   # catapult crews are drawn with the catapult
 			# The gunner, at their post beside it, with their name.
 			var busy := sim.phase == "night"
 			_person(gp + Vector2(9, 3), {"suit": Color("#6b7a3a"), "hair": _hair(String(sim.manned[c])), "rifle": false}, busy, String(sim.manned[c]))
@@ -950,7 +958,7 @@ func _draw_fx() -> void:
 	_draw_inspector()
 	# The defence the swarm remembers and is coming for: a red reticle.
 	if sim.structures.has(sim.marked):
-		var mk := Vector2(sim.marked) * TILE + Vector2(8, 8)
+		var mk := sim.center_of(sim.marked) * TILE + Vector2(8, 8)
 		var spin := map.time * 1.5
 		for q: int in range(4):
 			var ang := spin + q * PI / 2.0
@@ -1005,7 +1013,7 @@ func _draw_fx() -> void:
 		if sim.phase == "day":
 			_fx.draw_arc(p, float(Sim.BUILD["catapult"]["range"]) * TILE, 0.0, TAU, 96, Color(0.35, 0.2, 0.1, 0.25), 1.0)
 		# A timber frame with a throwing arm that snaps forward when it fires.
-		_building(BuildingAtlas.CATAPULT, cat["cell"], 2)
+		_building_at(BuildingAtlas.CATAPULT, cat["pos"], 2)
 		var aim: float = cat.get("aim", -PI / 2.0)
 		var arm_len := 8.0 + 14.0 * float(cat["arm"])
 		var arm_dir := Vector2.from_angle(aim + PI * (1.0 - float(cat["arm"])) * 0.6)
@@ -1016,6 +1024,12 @@ func _draw_fx() -> void:
 			_fx.draw_circle(p - arm_dir * 6.0, 4.5, INK)
 			_fx.draw_circle(p - arm_dir * 6.0, 3.4, Color("#8f8a82"))
 			_fx.draw_circle(p - arm_dir * 6.0 + Vector2(-1, -1), 1.2, Color("#b8b2a8"))
+		var cc: Vector2i = cat["cell"]
+		if sim.manned.has(cc):
+			# The crew stands just off the frame, on the side away from where it last threw.
+			var side := 1.0 if cos(aim) <= 0.0 else -1.0
+			_person(p + Vector2(side * 22.0, 8.0), {"suit": Color("#6b7a3a"), "hair": _hair(String(sim.manned[cc])), "rifle": false},
+				sim.phase == "night", String(sim.manned[cc]))
 	for bo: Dictionary in sim._boulders:
 		var f := float(bo["t"]) / float(bo["dur"])
 		var gp: Vector2 = Vector2(bo["from"]).lerp(bo["to"], f) * TILE + Vector2(8, 8)
@@ -1036,7 +1050,7 @@ func _draw_fx() -> void:
 	for c: Vector2i in sim.structures:
 		var st: Dictionary = sim.structures[c]
 		if float(st["hp"]) < float(st["max_hp"]):
-			var hb := Vector2(c) * TILE + Vector2(1, -5)
+			var hb := sim.center_of(c) * TILE + Vector2(1, -5 - 8.0 * (Sim.footprint(String(st["kind"])).y - 1))
 			_fx.draw_rect(Rect2(hb - Vector2(1, 1), Vector2(16, 4)), INK)
 			_fx.draw_rect(Rect2(hb, Vector2(14.0 * float(st["hp"]) / float(st["max_hp"]), 2)), Color("#d9643a"))
 	if sim.phase == "night":
@@ -1057,9 +1071,9 @@ func _draw_fx() -> void:
 		_fx.draw_rect(Rect2(kp + Vector2(-7, -11), Vector2(14.0 * sim.keeper_hp / sim.keeper_max_hp(), 1)), Color("#5fd35f"))
 	_fx.draw_arc(kp + Vector2(0, 6), 7.0, 0.0, TAU, 24, Color("#3f74d8", 0.8), 1.0)
 	if sim.structures.has(sim.keeper_post):
-		var pp := Vector2(sim.keeper_post) * TILE + Vector2(8, 8)
+		var pp := sim.center_of(sim.keeper_post) * TILE + Vector2(8, 8)
 		var on := sim.keeper_mans(sim.keeper_post)
-		_fx.draw_arc(pp, 10.0, 0.0, TAU, 24, Color("#7fb4ff", 0.9 if on else 0.4), 1.0)
+		_fx.draw_arc(pp, 10.0 + 8.0 * (Sim.footprint(String(sim.structures[sim.keeper_post]["kind"])).x - 1), 0.0, TAU, 24, Color("#7fb4ff", 0.9 if on else 0.4), 1.0)
 	if kp.x > -500.0:
 		var up: Dictionary = sim.upgrades
 		var walking := not sim._keeper_path.is_empty()
@@ -1096,32 +1110,36 @@ func _draw_fx() -> void:
 			var ok := false
 			match tool:
 				"sell":
-					ok = sim.structures.has(_hover) or sim.mines.has(_hover)
+					ok = sim.occupied(_hover) or sim.mines.has(_hover)
 					var bk := sim.bridge_at(_hover)
 					if bk >= 0 and not sim.bridge_is_blown(bk):
 						ok = sim.scrap >= Sim.BRIDGE_BLOW_COST
 						_fx.draw_string(ThemeDB.fallback_font, Vector2(_hover) * TILE + Vector2(16, -2), "blow bridge: %d" % Sim.BRIDGE_BLOW_COST,
 							HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.WHITE)
 				"repair":
-					ok = sim.repair_cost(_hover) > 0 and sim.scrap >= sim.repair_cost(_hover)
+					ok = sim.repair_cost(sim.anchor_of(_hover)) > 0 and sim.scrap >= sim.repair_cost(sim.anchor_of(_hover))
 					var rk := sim.bridge_at(_hover)
 					if rk >= 0 and sim.bridge_is_blown(rk):
 						ok = sim.phase == "day" and sim.scrap >= Sim.BRIDGE_REBUILD_COST
 						_fx.draw_string(ThemeDB.fallback_font, Vector2(_hover) * TILE + Vector2(16, -2), "rebuild bridge: %d" % Sim.BRIDGE_REBUILD_COST,
 							HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.WHITE)
 				"crew":
-					ok = (sim.structures.has(_hover) and sim.structures[_hover]["kind"] in ["turret", "mg", "catapult"] and (sim.manned.has(_hover) or sim.crew_free() > 0)) or (_site_kind(_hover) != "" and sim.crew_free() > 0)
+					var ha := sim.anchor_of(_hover)
+					ok = (sim.structures.has(ha) and sim.structures[ha]["kind"] in ["turret", "mg", "catapult"] and (sim.manned.has(ha) or sim.crew_free() > 0)) or (_site_kind(_hover) != "" and sim.crew_free() > 0)
 					var sk := _site_kind(_hover)
 					if sk != "" and sim.phase == "day":
 						_fx.draw_string(ThemeDB.fallback_font, Vector2(_hover) * TILE + Vector2(16, -2), "send crew: %d%% risk" % roundi(sim.expedition_risk(sk, _hover) * 100.0),
 							HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.WHITE)
 				_:
 					ok = sim.can_place(tool, _hover)
-			if tool == "repair" and sim.repair_cost(_hover) > 0:
-				_fx.draw_string(ThemeDB.fallback_font, Vector2(_hover) * TILE + Vector2(16, -2), "%d" % sim.repair_cost(_hover),
+			if tool == "repair" and sim.repair_cost(sim.anchor_of(_hover)) > 0:
+				_fx.draw_string(ThemeDB.fallback_font, Vector2(_hover) * TILE + Vector2(16, -2), "%d" % sim.repair_cost(sim.anchor_of(_hover)),
 					HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.WHITE)
 			if tool == "light" and ok:
 				_fx.draw_arc(Vector2(_hover) * TILE + Vector2(8, 8), sim.light_radius() * TILE, 0.0, TAU, 48, Color(1, 1, 0.7, 0.4), 1.0)
+			if Sim.FOOTPRINT.has(tool):
+				# A big building: outline its whole footprint.
+				r = Rect2(Vector2(_hover) * TILE, Vector2(Sim.footprint(tool)) * TILE)
 			_fx.draw_rect(r, Color(1, 1, 1, 0.8) if ok else Color(1, 0.3, 0.2, 0.8), false, 1.0)
 			if (tool == "turret" or tool == "catapult" or tool == "mg") and ok:
 				_fx.draw_arc(r.get_center(), float(Sim.BUILD[tool]["range"]) * TILE, 0.0, TAU, 96, Color(1, 1, 1, 0.3), 1.0)
@@ -1196,7 +1214,7 @@ func _apply_tool_inner(c: Vector2i) -> void:
 		"crew":
 			if sim.crew == 0:
 				_say("No crew yet: rescue survivors (blue).")
-			elif sim.structures.has(c):
+			elif sim.occupied(c):
 				if not sim.toggle_crew(c):
 					_say("Everyone's busy.")
 			elif not sim.send_crew(c) and sim.crew_free() <= 0:
@@ -1257,13 +1275,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif button.pressed and button.button_index == MOUSE_BUTTON_RIGHT:
 			var from := Vector2i(Vector2(sim.keeper["pos"]).round())
 			sim.keeper_post = Vector2i(-1, -1)
-			if sim.structures.has(c) and sim.structures[c]["kind"] in ["turret", "mg", "catapult"]:
+			if sim.occupied(c) and sim.structures[sim.anchor_of(c)]["kind"] in ["turret", "mg", "catapult"]:
 				# Man it: walk to the free cell beside it nearest the keeper.
-				var best := Vector2i(-1, -1)
-				for d: Vector2i in [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1), Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]:
-					var q := c + d
-					if sim.grid.in_bounds(q) and sim.grid.is_passable(q) and (best.x < 0 or Vector2(q).distance_to(Vector2(from)) < Vector2(best).distance_to(Vector2(from))):
-						best = q
+				c = sim.anchor_of(c)
+				var best := sim.post_spot(c, from)
 				if best.x >= 0:
 					sim._keeper_path = sim.grid.find_path(from, best)
 					sim.keeper_post = c
@@ -1391,7 +1406,7 @@ func _setup_demo(n: int) -> void:
 		["turret", Vector2i(-3, -2)], ["turret", Vector2i(3, -2)], ["turret", Vector2i(-3, 3)], ["turret", Vector2i(3, 3)],
 		["mg", Vector2i(0, -4)], ["mg", Vector2i(-5, 0)], ["mg", Vector2i(5, 0)], ["mg", Vector2i(0, 5)],
 		["light", Vector2i(-4, -4)], ["light", Vector2i(4, -4)], ["light", Vector2i(-4, 4)], ["light", Vector2i(4, 4)],
-		["catapult", Vector2i(-1, -2)], ["catapult", Vector2i(1, 3)]]
+		["catapult", Vector2i(-1, -3)], ["catapult", Vector2i(1, 3)]]
 	for r in range(7, 9):
 		for k: int in range(64):
 			var d := Vector2(r, 0).rotated(TAU * k / 64.0)

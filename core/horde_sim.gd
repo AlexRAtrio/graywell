@@ -264,7 +264,10 @@ const RUSH_SHARE := 0.15        # ...or this share of the warband's night
 # pulls back for REGROUP_BACK s out of reach, waits, and comes again together
 # after REGROUP_SECONDS, by whatever way the danger it saw now favours.
 const REGROUP_LOSS := 35.0
-const REGROUP_SECONDS := 16.0
+const REGROUP_SECONDS := 16.0     # at least; then until most reach the new flank
+const REGROUP_MAX := 45.0
+const FLANK_RADIUS := 15.0        # the new staging point, this far from the beacon
+const FLANK_AVOID := 1.4          # radians either side of the killbox it won't pick
 const REGROUP_BACK := 6.0
 const REGROUP_COOLDOWN := 40.0
 const KILLBOX_RADIUS := 6.0
@@ -1734,10 +1737,34 @@ func _step(from: int, to: int, dt: float) -> void:
 				if (dist[cx + cy * w] >= 0 and dist[cx + cy * w] <= SCOUT_TURN_BACK) or _night_time - born[i] > 45.0:
 					scout[i] = 2
 		# Massing: wait at the warband's staging point until it charges.
-		if holding[i] == 3 and not fleeing[i] and group[i] < bands.size():
-			# Regrouping: back out of reach, then mill about until the band goes again.
-			if float(bands[group[i]]["regroup"]) > REGROUP_SECONDS - REGROUP_BACK:
+		if holding[i] == 3 and group[i] < bands.size():
+			# Regrouping: an orderly pull-back, not a rout. Back out of
+			# reach, then round to the new flank and wait for the band.
+			if fleeing[i]:
+				_set_fleeing(i, false)
+				flee_t[i] = 0.0
+			var bd: Dictionary = bands[group[i]]
+			speed = SPEED * _wx_speed * pace[i]   # on the move, whatever they last decided
+			if float(bd["regroup"]) > REGROUP_MAX - REGROUP_BACK:
 				dir = flee_field[cx + cy * w]
+			elif bd.has("flank_cost"):
+				# Round the outside to the new flank, away from the guns.
+				var fc: PackedFloat32Array = bd["flank_cost"]
+				var here_i := cx + cy * w
+				if fc[here_i] < 3.0:
+					speed *= 0.15
+					dir = Vector2.from_angle(_rng.randf() * TAU)
+				else:
+					var best_j := -1
+					for oy: int in range(-1, 2):
+						for ox: int in range(-1, 2):
+							var nx := cx + ox
+							var ny := cy + oy
+							if (ox != 0 or oy != 0) and nx >= 0 and ny >= 0 and nx < w and ny < MAP_H:
+								var j := nx + ny * w
+								if fc[j] < fc[here_i] and (best_j < 0 or fc[j] < fc[best_j]):
+									best_j = j
+					dir = (Vector2(best_j % w, best_j / w) - p).normalized() if best_j >= 0 else Vector2.ZERO
 			else:
 				speed *= 0.15
 				dir = Vector2.from_angle(_rng.randf() * TAU)
@@ -2530,8 +2557,18 @@ func _update_regroup(k: int, delta: float) -> void:
 	var rg := float(band.get("regroup", 0.0))
 	if rg > 0.0:
 		rg -= delta
+		# Past the minimum, go as soon as most have reached the new flank.
+		if rg < REGROUP_MAX - REGROUP_SECONDS and band.has("flank_cost") and _flank_share(k) >= 0.7:
+			rg = 0.0
 		band["regroup"] = rg
 		if rg <= 0.0:
+			if band.has("flank"):
+				# Mass at the new flank and charge from there.
+				band["cell"] = band["flank"]
+				band["stage"] = dist[grid.index_of(band["flank"])]
+				band["gathered"] = 0
+				band["wait"] = 0.0
+				band.erase("flank_cost")
 			var count := 0
 			for i: int in range(n):
 				if group[i] == k and holding[i] == 3:
@@ -2543,7 +2580,7 @@ func _update_regroup(k: int, delta: float) -> void:
 					count += 1
 			if count >= 10:
 				events.append(["roar", Vector2(spawn_points[k])])
-				messages.append("%d come again from the %s, another way!" % [count, _side(spawn_points[k])])
+				messages.append("%d come again, now from the %s!" % [count, _side(Vector2i(band.get("flank", spawn_points[k])))])
 		return
 	if float(band["recent"]) < REGROUP_LOSS or float(band["cd"]) > 0.0 or _last_stand:
 		return
@@ -2557,12 +2594,14 @@ func _update_regroup(k: int, delta: float) -> void:
 	band["recent"] = 0.0
 	band["cd"] = REGROUP_COOLDOWN
 	if count >= 10:
-		band["regroup"] = REGROUP_SECONDS
-		# Mark the killbox as known deadly, so the next routes go round it.
+		band["regroup"] = REGROUP_MAX
+		# Mark the killbox as known deadly, so the next routes go round it,
+		# and pick another side to come from.
 		if float(band.get("wn", 0.0)) > 1.0:
 			var at := Vector2(band["where"]) / float(band["wn"])
 			planner.add_known(at, KILLBOX_RADIUS, KILLBOX_FEAR)
 			band["killbox"] = at
+			_pick_flank(k, at)
 		band["where"] = Vector2.ZERO
 		band["wn"] = 0.0
 		_repath_dirty = true
@@ -2571,6 +2610,62 @@ func _update_regroup(k: int, delta: float) -> void:
 		for i: int in range(n):
 			if group[i] == k and holding[i] == 3:
 				holding[i] = 0
+
+
+## A new side for warband k to come from after a killbox at `box`: the
+## staging point round the beacon whose way in is cheapest (danger, walls),
+## not within FLANK_AVOID of the killbox. Also the route there, round the
+## outside of the guns.
+func _pick_flank(k: int, box: Vector2) -> void:
+	var b := Vector2(beacon)
+	var box_ang := (box - b).angle()
+	var into: PackedFloat32Array = planner.costs_to_goal(planner.enter_costs(FIELD_BREAK_MULT[0] * BREAK_COST, 3.0))
+	var best := Vector2i(-1, -1)
+	var best_c := INF
+	for a: int in range(24):
+		var ang := TAU * a / 24.0
+		if absf(angle_difference(ang, box_ang)) < FLANK_AVOID:
+			continue
+		var c := Vector2i((b + Vector2.from_angle(ang) * FLANK_RADIUS).round())
+		if not grid.in_bounds(c) or dist[grid.index_of(c)] < 0:
+			continue
+		var cost: float = into[grid.index_of(c)] + _rng.randf() * 4.0
+		if cost < best_c:
+			best_c = cost
+			best = c
+	if best.x < 0:
+		return
+	band_flank(k, best)
+
+
+func band_flank(k: int, c: Vector2i) -> void:
+	var band: Dictionary = bands[k]
+	band["flank"] = c
+	# Getting there: stay out of the guns' reach, walk round walls.
+	var enter: PackedFloat32Array = planner.enter_costs(1000.0, 6.0)
+	# ...and round the outside, never across the middle of the base.
+	var keep_out := FLANK_RADIUS * 0.65
+	for y: int in range(maxi(0, beacon.y - ceili(keep_out)), mini(MAP_H, beacon.y + ceili(keep_out) + 1)):
+		for x: int in range(maxi(0, beacon.x - ceili(keep_out)), mini(MAP_W, beacon.x + ceili(keep_out) + 1)):
+			var q := Vector2i(x, y)
+			var dd := Vector2(q).distance_to(Vector2(beacon))
+			if dd < keep_out:
+				enter[grid.index_of(q)] += 40.0 * (1.0 - dd / keep_out) + 5.0
+	band["flank_cost"] = planner.costs_to_goal(enter, c)
+
+
+## Share of warband k's regrouping aliens that have reached the flank.
+func _flank_share(k: int) -> float:
+	var fc: PackedFloat32Array = bands[k]["flank_cost"]
+	var tot := 0
+	var there := 0
+	for i: int in range(n):
+		if group[i] == k and holding[i] == 3:
+			tot += 1
+			var c := Vector2i(clampi(roundi(pos[i].x), 0, MAP_W - 1), clampi(roundi(pos[i].y), 0, MAP_H - 1))
+			if fc[grid.index_of(c)] < 6.0:
+				there += 1
+	return 1.0 if tot == 0 else float(there) / tot
 
 
 func _charge(k: int) -> void:

@@ -58,6 +58,7 @@ var _menu_settings: VBoxContainer
 var _menu_buttons := {}
 var _continue: Button
 var _records: Label
+var _records_panel: PanelContainer
 
 var _theme: Theme
 var _caps: FontVariation
@@ -572,8 +573,8 @@ func _refresh_day() -> void:
 		r.add_theme_constant_override("separation", 3)
 		r.add_child(_pawn_icon(j))
 		r.add_child(_label(str(counts[j]), DIM, 9))
-		r.tooltip_text = HordeSim.TYPE_NAMES[j]
-		r.mouse_filter = Control.MOUSE_FILTER_PASS
+		r.set_meta("kind", j)
+		r.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_day_rows.add_child(r)
 	_day_reason.text = sim.wave_reason
 	_day_reason.visible = sim.wave_reason != ""
@@ -639,7 +640,16 @@ func _refresh_tip() -> void:
 	_mind_i = -1
 	var on_map := mouse.y > TOP and mouse.y < H - BOTTOM and not help.visible and not overlay.visible
 	var i: int = game.alien_under_mouse() if on_map else -1
-	if i >= 0:
+	# Hovering a row of the Tonight panel: what that kind of alien is.
+	var row_kind := -1
+	if _day.visible and not overlay.visible:
+		for r: Control in _day_rows.get_children():
+			if not r.is_queued_for_deletion() and r.get_global_rect().grow(1.0).has_point(mouse):
+				row_kind = int(r.get_meta("kind"))
+	if row_kind >= 0:
+		title = ALIEN_NAMES[row_kind]
+		text = "Health %d\n%s" % [HordeSim.TYPE_HP[row_kind], ALIEN_BLURBS[row_kind]]
+	elif i >= 0:
 		_mind_i = i
 		var k: int = sim.kind[i]
 		title = "OVERLORD" if sim.boss[i] != 0 else ALIEN_NAMES[k]
@@ -660,7 +670,7 @@ func _refresh_tip() -> void:
 		var lines: Array[String] = ["Health %d/%d" % [ceili(float(st["hp"])), int(st["max_hp"])]]
 		var gun: Dictionary = sim.turret_at(c)
 		if not gun.is_empty():
-			lines.append("Range %.1f   %.1f shots/s" % [float(gun["range"]), float(gun["rate"]) * (HordeSim.GUNNER_RATE if sim.manned.has(c) else 1.0)])
+			lines.append("Range %.1f   %.1f shots/s" % [float(gun["range"]), float(gun["rate"]) * sim.post_rate(c)])
 			lines.append("Kills %d" % int(gun.get("kills", 0)))
 		elif kind == "catapult":
 			lines.append("Range %d-%d   boulder every %.1f s" % [int(HordeSim.BUILD["catapult"]["min_range"]), int(HordeSim.BUILD["catapult"]["range"]), 1.0 / sim.catapult_rate()])
@@ -672,6 +682,10 @@ func _refresh_tip() -> void:
 			lines.append("Powered" if sim.is_powered(c) else "NO POWER: build a generator")
 		if sim.manned.has(c):
 			lines.append("Crewed by %s" % String(sim.manned[c]))
+		if sim.keeper_mans(c):
+			lines.append("The keeper is on it")
+		elif not gun.is_empty() or kind == "catapult":
+			lines.append("Right-click: keeper mans it")
 		if c == sim.marked:
 			lines.append("The swarm remembers this one")
 		text = "\n".join(lines)
@@ -878,6 +892,7 @@ func _build_title(root: Control) -> void:
 	_title_box.add_child(manual)
 	# Past runs and bests, on the right.
 	var rec := PanelContainer.new()
+	_records_panel = rec
 	rec.position = Vector2(452, 70)
 	rec.custom_minimum_size = Vector2(176, 0)
 	title_screen.add_child(rec)
@@ -891,9 +906,9 @@ func _build_title(root: Control) -> void:
 	rv.add_child(_records)
 	# The lore slides.
 	_lore_box = PanelContainer.new()
-	_lore_box.add_theme_stylebox_override("panel", _box(Color(BG_DEEP, 0.0), Color(0, 0, 0, 0), 0))
-	_lore_box.position = Vector2(150, 90)
-	_lore_box.custom_minimum_size = Vector2(340, 0)
+	_lore_box.add_theme_stylebox_override("panel", _box(BG, EDGE, 12))
+	_lore_box.position = Vector2(140, 80)
+	_lore_box.custom_minimum_size = Vector2(360, 0)
 	var lv := VBoxContainer.new()
 	lv.add_theme_constant_override("separation", 10)
 	_lore_box.add_child(lv)
@@ -931,6 +946,7 @@ var _map_blurb: Label
 func show_title() -> void:
 	title_screen.visible = true
 	_title_box.visible = true
+	_records_panel.visible = true
 	var f := Profile.latest_save()
 	_continue.visible = f != ""
 	if f != "":
@@ -966,6 +982,7 @@ func _start_lore() -> void:
 	game._new_game()
 	_lore_i = -1
 	_title_box.visible = false
+	_records_panel.visible = false
 	_lore_box.visible = true
 	_next_lore()
 
@@ -1306,10 +1323,10 @@ const MANUAL := {
 	"Building": "Pick a tool from the bar (keys 1-0) and left-click the map. Hold and drag to build a line.\n\n[b]Wall[/b] (2): blocks the way. The swarm walks round, or breaks through if the detour is long.\n[b]Gun pit[/b] (40): shoots anything in its circle.\n[b]Catapult[/b] (60): lobs a boulder into the thickest crowd far away; can't hit close.\n[b]MG bunker[/b] (70): a hail of fire at short range. Needs power.\n[b]Floodlight[/b] (40): lights the ground. Guns always hit in its light, and aliens in it keep getting frightened. Needs power.\n[b]Mine[/b] (15): hidden, blows up the first alien on it.\n[b]Generator[/b] (60): +6 power.\n[b]Repair[/b] and [b]Sell[/b]: fix a damaged building, or get scrap back.\n\nThe [color=#ff9a80]red line[/color] shows the route tonight's swarm will take. It bends as you build: lead it past your guns.\n\n[b]Solid walls[/b] (trial rule, on by default, in Settings): walls are 3x tougher, but guns and the keeper can't shoot across them. Catapults lob over.",
 	"Power": "The beacon gives 4 power, each generator 6. Floodlights and MG bunkers use 2 each. When you use more than you have, the ones furthest from the beacon go dark (red ! over them) and do nothing. Spitters go for generators first.",
 	"Light and aim": "In the dark your guns hit about 7 shots in 10. Inside a floodlight, a flare or the beacon's glow they hit every time. Catapults lob into a flare's glow before anywhere else, so a flare is how you say [i]shoot here[/i].",
-	"Keeper and crew": "Your keeper (blue) shoots on their own. Right-click to walk them somewhere. At night, keys 1-3 choose an ability and left-click uses it:\n[b]Flare[/b]: lights an area and frightens everyone in it.\n[b]Charge[/b]: a dash that bowls aliens over.\n[b]Fix[/b]: repairs buildings round the keeper.\nIf the keeper's health runs out they go down for 8 s.\n\n[b]The day[/b] has 12 hours of daylight. Building is free, but walking uses daylight (the keeper is quick by day). Out on the map: crates of scrap (noisy: more aliens that night), stranded survivors (blue, waving), a [b]wreck[/b] (2 h to salvage: a free upgrade) and from day 2 [b]nests[/b] (2 h to burn: 15% fewer aliens tonight). Each dawn brings an event with a choice.\n[b]Crew:[/b] each survivor is crew. Each has a name. The Crew tool (0) on a gun or catapult posts one there: it fires 60% faster, but they die if it falls. On a crate, wreck or nest it sends one out instead: no daylight used, but they may not come back (the risk shows by the cursor). Spare crew repair at night.",
+	"Keeper and crew": "Your keeper (blue) shoots on their own. Right-click to walk them somewhere; right-click a gun or catapult to man it (it fires 80% faster while they stand by it, instead of their rifle). At night, keys 1-3 choose an ability and left-click uses it:\n[b]Flare[/b]: lights an area and frightens everyone in it.\n[b]Charge[/b]: a dash that bowls aliens over.\n[b]Fix[/b]: repairs buildings round the keeper.\nIf the keeper's health runs out they go down for 8 s.\n\n[b]The day[/b] has 12 hours of daylight. Building is free, but walking uses daylight (the keeper is quick by day). Out on the map: crates of scrap (noisy: more aliens that night), stranded survivors (blue, waving), a [b]wreck[/b] (2 h to salvage: a free upgrade) and from day 2 [b]nests[/b] (2 h to burn: 15% fewer aliens tonight). Each dawn brings an event with a choice.\n[b]Crew:[/b] each survivor is crew. Each has a name. The Crew tool (0) on a gun or catapult posts one there: it fires 60% faster, but they die if it falls. On a crate, wreck or nest it sends one out instead: no daylight used, but they may not come back (the risk shows by the cursor). Spare crew repair at night.",
 	"Upgrades": "Bought by day in the Tonight panel.\n[b]Defences:[/b] gun range, fire rate, wall health, catapult reload.\n[b]Keeper and crew:[/b] rifle (faster, further), boots (speed), armour (health), crew morale (gunners and repairs faster).",
 	"The swarm": "[color=#b8c98f]Drone[/color]: the mass. Weak, scared easily.\n[color=#a07cc0]Crusher[/color]: armoured, smashes walls.\n[color=#d8e03a]Spitter[/color]: spits at buildings from 5 tiles, generators first.\n[color=#e0409a]Overseer[/color]: steadies the aliens round it. Kill it first.\n[color=#ff9a2a]Bloater[/color]: from night 2, bursts against walls.\n[color=#e8e08a]Scouts[/color] (pale yellow) run ahead to find your guns and go home to report.\n\n[color=#e0553a]The OVERLORD[/color] comes on nights 4 and 8: huge, never panics, tears through walls, and roars every 14 s so the swarm round it stops running and charges. Kill it and the swarm breaks.",
 	"How they think": "Every alien has a [b]nerve[/b] (how safe it feels) and a comfort zone. About once a second it weighs four moves: push on, take the careful route, hold back in the dark, or charge, and picks the most useful one that keeps it as safe as it likes. Danger it knows about, light and losses shake it; darkness, numbers, and seeing a building fall steady it. Point at an alien at night to see this.\n\nThe swarm [b]learns[/b]: it guesses where your guns are from where it dies, and those who get away tell the rest (red on the map by day). Old knowledge fades, so moving guns fools it. Each night it is bolder, and it changes its makeup to answer your defences.\n\nFrom night 2 warbands [b]mass[/b] out of range and charge together, and one may feint. From night 3 it won't trickle into a spot where it keeps dying: it waits at the edge for a crowd and rushes it, or goes round. A slaughter can make survivors [color=#e07a6a]furious[/color] instead of afraid.",
 	"Weather and bridges": "Each night has weather, shown in the top bar.\n[b]Fog[/b]: your guns reach a third less and lights dim, but the swarm sees little and guesses badly.\n[b]Rain[/b]: the swarm is slowed and lights dim.\n[b]Snow[/b]: everyone is slowed and the river freezes, so it can be crossed anywhere.\n\n[b]B[/b] over a bridge blows it up (20 scrap): whatever is on it drowns. Rebuild it by day with Repair (60).",
-	"Controls": "[b]WASD[/b] or arrows: move the camera. Mouse wheel: zoom. Middle-drag: pan.\n[b]1-0[/b]: tools by day, abilities (1-3) at night.\n[b]Enter[/b]: start the night.  [b]Space[/b]: pause.  [b]F[/b]: speed 1-2-4-8x.\n[b]B[/b]: blow the bridge under the cursor.\n[b]L[/b]: message log.  [b]H[/b]: this manual.  [b]Esc[/b]: menu (save, load, settings, restart).",
+	"Controls": "[b]WASD[/b] or arrows: move the camera. Mouse wheel: zoom. Middle-drag: pan.\n[b]1-0[/b]: tools by day, abilities (1-3) at night.\n[b]Enter[/b]: start the night.  [b]Space[/b]: pause.  [b]F[/b]: speed 1-2-4-8x.\n[b]B[/b]: blow the bridge under the cursor.\n[b]L[/b]: message log.  [b]H[/b]: this manual.  [b]Esc[/b]: menu (save, load, settings, restart).  [b]F11[/b]: fullscreen on/off.",
 }

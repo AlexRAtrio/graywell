@@ -1016,6 +1016,10 @@ func _draw_fx() -> void:
 		_fx.draw_rect(Rect2(kp + Vector2(-8, -12), Vector2(16, 3)), INK)
 		_fx.draw_rect(Rect2(kp + Vector2(-7, -11), Vector2(14.0 * sim.keeper_hp / sim.keeper_max_hp(), 1)), Color("#5fd35f"))
 	_fx.draw_arc(kp + Vector2(0, 6), 7.0, 0.0, TAU, 24, Color("#3f74d8", 0.8), 1.0)
+	if sim.structures.has(sim.keeper_post):
+		var pp := Vector2(sim.keeper_post) * TILE + Vector2(8, 8)
+		var on := sim.keeper_mans(sim.keeper_post)
+		_fx.draw_arc(pp, 10.0, 0.0, TAU, 24, Color("#7fb4ff", 0.9 if on else 0.4), 1.0)
 	if kp.x > -500.0:
 		var up: Dictionary = sim.upgrades
 		var walking := not sim._keeper_path.is_empty()
@@ -1212,7 +1216,19 @@ func _unhandled_input(event: InputEvent) -> void:
 				sim.use_ability(ability, get_global_mouse_position() / TILE - Vector2(0.5, 0.5))
 		elif button.pressed and button.button_index == MOUSE_BUTTON_RIGHT:
 			var from := Vector2i(Vector2(sim.keeper["pos"]).round())
-			if sim.grid.in_bounds(c) and sim.grid.is_passable(c):
+			sim.keeper_post = Vector2i(-1, -1)
+			if sim.structures.has(c) and sim.structures[c]["kind"] in ["turret", "mg", "catapult"]:
+				# Man it: walk to the free cell beside it nearest the keeper.
+				var best := Vector2i(-1, -1)
+				for d: Vector2i in [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1), Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]:
+					var q := c + d
+					if sim.grid.in_bounds(q) and sim.grid.is_passable(q) and (best.x < 0 or Vector2(q).distance_to(Vector2(from)) < Vector2(best).distance_to(Vector2(from))):
+						best = q
+				if best.x >= 0:
+					sim._keeper_path = sim.grid.find_path(from, best)
+					sim.keeper_post = c
+					_say("Keeper to the %s: it fires faster while they're there." % ("catapult" if sim.structures[c]["kind"] == "catapult" else "gun"))
+			elif sim.grid.in_bounds(c) and sim.grid.is_passable(c):
 				sim._keeper_path = sim.grid.find_path(from, c)
 		elif button.pressed and button.button_index == MOUSE_BUTTON_WHEEL_UP:
 			_set_zoom(_zoom_index + 1)
@@ -1263,6 +1279,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					_say("Needs %d scrap." % Sim.BRIDGE_BLOW_COST)
 		KEY_ESCAPE:
 			hud.toggle_menu()
+		KEY_F11:
+			var full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if full else DisplayServer.WINDOW_MODE_FULLSCREEN)
 		KEY_H, KEY_F1:
 			hud.toggle_help()
 		KEY_L:

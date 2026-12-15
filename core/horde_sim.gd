@@ -253,22 +253,9 @@ const LAST_STAND_MIN := 15
 const IMPATIENT := 150.0                 # seconds out before holding turns to charging
 const FOG_IMPATIENT := 0.5
 const LAST_STAND_LATEST := 100.0        # ...or this long after the last spawn, however many                     # stance for seeing a building fall or the keeper go down
-# Warband tuning lives in core/hive/warbands.gd.
-const STAGE_MARGIN := HiveWarbands.STAGE_MARGIN
-const STAGE_RADIUS := HiveWarbands.STAGE_RADIUS
-const RUSH_SIZE := HiveWarbands.RUSH_SIZE
-const RUSH_SHARE := HiveWarbands.RUSH_SHARE
-const REGROUP_LOSS := HiveWarbands.REGROUP_LOSS
-const REGROUP_SECONDS := HiveWarbands.REGROUP_SECONDS
-const REGROUP_MAX := HiveWarbands.REGROUP_MAX
-const FLANK_RADIUS := HiveWarbands.FLANK_RADIUS
-const FLANK_AVOID := HiveWarbands.FLANK_AVOID
-const REGROUP_BACK := HiveWarbands.REGROUP_BACK
-const REGROUP_COOLDOWN := HiveWarbands.REGROUP_COOLDOWN
-const KILLBOX_RADIUS := HiveWarbands.KILLBOX_RADIUS
-const KILLBOX_FEAR := HiveWarbands.KILLBOX_FEAR
-const RUSH_WAIT := HiveWarbands.RUSH_WAIT
-const SHIFT_EVERY := HiveWarbands.SHIFT_EVERY
+# Squads, staging and pivots live in core/hive/director.gd.
+const STAGE_RADIUS := HiveDirector.STAGE_RADIUS
+const NO_SQUAD := 255
 # Sabotage: spitters pick targets: generators first, then lights, manned
 # guns, guns, catapults; they walk up to a generator within SABOTAGE_RANGE.
 const SABOTAGE_RANGE := 12.0
@@ -385,7 +372,6 @@ var keeper_down := 0.0            # > 0: seconds until the keeper is back
 var keeper_post := Vector2i(-1, -1)  # a gun or catapult the keeper is manning (or heading to)
 var _flares: Array[Dictionary] = []   # {p, t}
 
-var _spawn_acc := 0.0
 var _last_spawn := 0.0
 var _last_stand := false
 var _bw := 0
@@ -434,8 +420,9 @@ var deaths: Array = []
 var events: Array = []
 ## Per raider: seconds left of a white hit flash (the game counts it down).
 var flash := PackedFloat32Array()
-## Per alien: its warband (spawn point index) and 1 while waiting at the
-## warband's staging point (2 once it has charged).
+## Per alien: its squad (index in director.squads, NO_SQUAD for none) and
+## 3 while marching to the squad's staging point, 1 while waiting there, 2
+## once it attacks.
 var group := PackedByteArray()
 var holding := PackedByteArray()
 ## Per alien: the action it chose (Act) and seconds to its next decision.
@@ -447,10 +434,9 @@ var dam_t := PackedFloat32Array()      # seconds spent waiting at a kill zone's 
 var _pv := PackedFloat32Array()
 var _lit := PackedByteArray()           # 1 where a powered floodlight shines
 var _pv_t := 0.0
-## Per warband: {stage (dist value to wait at, -1 none), cell, gathered,
-## wait, spawned, lost, weight}.
+## Tonight's squads (core/hive/director.gd). Called bands for the UI.
 var bands: Array[Dictionary]:
-	get: return hive.warbands.bands
+	get: return hive.director.squads
 var _generators: Array[Vector2i] = []
 var _wx_speed := 1.0
 ## The defence the swarm remembers best from earlier nights: spitters go for
@@ -600,7 +586,7 @@ func save_state() -> Dictionary:
 		"blown": blown.keys(), "keeper_pos": Vector2(keeper["pos"]),
 		"keeper_hp": keeper_hp, "weather": weather,
 		"wave_weights": wave_weights.duplicate(), "wave_reason": wave_reason,
-		"intel": _intel_share, "spawn_points": spawn_points.duplicate(),
+		"intel": _intel_share, "spawn_points": spawn_points.duplicate(), "hive": hive.save_state(),
 		"temper": _temper.duplicate(), "rng": _rng.state,
 		"known": planner.known, "witnessed": planner.witnessed,
 		"day_hours": day_hours, "sites": sites.duplicate(true), "expeditions": expeditions.duplicate(true),
@@ -658,6 +644,7 @@ func load_state(d: Dictionary) -> void:
 	spawn_points.assign(d["spawn_points"])
 	_temper.assign(d["temper"])
 	_rng.state = int(d["rng"])
+	hive.load_state(d.get("hive", {}))
 	phase = "day"
 	_terrain_changed()
 	planner.known = PackedFloat32Array(d["known"])
@@ -1389,7 +1376,6 @@ func _start_night() -> void:
 	to_spawn = roundi(wave_size(night) * (1.0 + NOISE_PER_CACHE * noise) * (1.0 - NEST_CUT * nests_burned))
 	nests_burned = 0
 	hive.night_started()
-	_spawn_acc = 0.0
 	scare_cooldown = 0.0
 	for k: String in cooldowns:
 		cooldowns[k] = 0.0
@@ -1439,28 +1425,19 @@ func _spawn_tick(delta: float) -> void:
 			scout[n - 1] = 1
 			caution[n - 1] = 10
 			nerve[n - 1] = 0.5
-	_spawn_acc += float(wave_size(night)) / WAVE_SECONDS * delta
-	while _spawn_acc >= 1.0 and to_spawn > 0 and n < CAPACITY:
-		_spawn_acc -= 1.0
-		to_spawn -= 1
-		_last_spawn = _night_time
-		var sp: Vector2i = spawn_points[_pick_band()]
-		var at := Vector2(sp) + Vector2(_rng.randf_range(-0.8, 0.8), _rng.randf_range(-0.8, 0.8))
-		at = at.clamp(Vector2.ZERO, Vector2(MAP_W - 1, MAP_H - 1))
-		if not _open(at):
-			at = Vector2(sp)
+	# The Director releases the wave squad by squad (core/hive/director.gd).
+	var at := hive.spawn(delta)
+	if at.x >= 0.0 and is_boss_night(night) and not _warlord_sent and to_spawn < wave_size(night) / 2 and n < CAPACITY:
+		_warlord_sent = true
+		_roar_t = 4.0
 		_add_raider(at)
-		if is_boss_night(night) and not _warlord_sent and to_spawn < wave_size(night) / 2 and n < CAPACITY:
-			_warlord_sent = true
-			_roar_t = 4.0
-			_add_raider(at)
-			var w := n - 1
-			kind[w] = 3
-			hp[w] = WARLORD_HP
-			boss[w] = 1
-			courage[w] = 1.0
-			caution[w] = 0
-			messages.append("The OVERLORD is here. Kill it to break them.")
+		var w := n - 1
+		kind[w] = 3
+		hp[w] = WARLORD_HP
+		boss[w] = 1
+		courage[w] = 1.0
+		caution[w] = 0
+		messages.append("The OVERLORD is here. Kill it to break them.")
 
 
 func _add_raider(at: Vector2) -> void:
@@ -1496,10 +1473,8 @@ func _add_raider(at: Vector2) -> void:
 		tmp = _temper[spi]
 	caution[i] = clampi(5 + tmp + _rng.randi_range(-3, 3) + _rng.randi_range(-2, 2), 0, 10)
 	courage[i] = clampf(comfort_target(i) + _rng.randf_range(0.0, 0.2), 0.0, 1.0)
-	group[i] = maxi(spi, 0)
+	group[i] = NO_SQUAD        # the Director puts it in a squad
 	holding[i] = 0
-	if group[i] < bands.size():
-		bands[group[i]]["spawned"] = int(bands[group[i]]["spawned"]) + 1
 	pace[i] = _rng.randf_range(PACE_MIN, PACE_MAX)
 	fleeing[i] = 0
 	boss[i] = 0
@@ -1642,7 +1617,8 @@ func _step(from: int, to: int, dt: float) -> void:
 		var cx := clampi(roundi(p.x), 0, w - 1)
 		var cy := clampi(roundi(p.y), 0, MAP_H - 1)
 		# The chosen action sets the route; the furious charge regardless.
-		var a := Act.CHARGE if fury[i] > 0.0 else int(act[i])
+		# Attacking with its squad (holding 2): straight in, no dithering.
+		var a := Act.CHARGE if fury[i] > 0.0 or holding[i] == 2 else int(act[i])
 		if scout[i] != 0 or boss[i] != 0:
 			a = Act.PUSH   # scouts and the overlord keep to their errand
 		var dir: Vector2 = flows[_act_field(t, a) if scout[i] == 0 else _field_of(t, caution[i])][cx + cy * w]
@@ -1684,49 +1660,36 @@ func _step(from: int, to: int, dt: float) -> void:
 				_scout_look(p)
 				if (dist[cx + cy * w] >= 0 and dist[cx + cy * w] <= SCOUT_TURN_BACK) or _night_time - born[i] > 45.0:
 					scout[i] = 2
-		# Massing: wait at the warband's staging point until it charges.
+		# Squads (core/hive/director.gd): march round the outside to the
+		# staging point (3), wait there (1), or attack (2, above).
+		if holding[i] == 3 and group[i] < bands.size() and fury[i] > 0.0:
+			holding[i] = 2   # the last stand, or furious: no more marching
 		if holding[i] == 3 and group[i] < bands.size():
-			# Regrouping: an orderly pull-back, not a rout. Back out of
-			# reach, then round to the new flank and wait for the band.
 			if fleeing[i]:
-				_set_fleeing(i, false)
+				_set_fleeing(i, false)   # an orderly march, not a rout
 				flee_t[i] = 0.0
-			var bd: Dictionary = bands[group[i]]
-			speed = SPEED * _wx_speed * pace[i]   # on the move, whatever they last decided
-			if float(bd["regroup"]) > REGROUP_MAX - REGROUP_BACK:
-				dir = flee_field[cx + cy * w]
-			elif bd.has("flank_cost"):
-				# Round the outside to the new flank, away from the guns.
-				var fc: PackedFloat32Array = bd["flank_cost"]
-				var here_i := cx + cy * w
-				if fc[here_i] < 3.0:
-					speed *= 0.15
-					dir = Vector2.from_angle(_rng.randf() * TAU)
-				else:
-					var best_j := -1
-					for oy: int in range(-1, 2):
-						for ox: int in range(-1, 2):
-							var nx := cx + ox
-							var ny := cy + oy
-							if (ox != 0 or oy != 0) and nx >= 0 and ny >= 0 and nx < w and ny < MAP_H:
-								var j := nx + ny * w
-								if fc[j] < fc[here_i] and (best_j < 0 or fc[j] < fc[best_j]):
-									best_j = j
-					dir = (Vector2(best_j % w, best_j / w) - p).normalized() if best_j >= 0 else Vector2.ZERO
+			speed = SPEED * _wx_speed * pace[i] * HiveDirector.MARCH_SPEED
+			var fc: PackedFloat32Array = bands[group[i]]["route"]
+			var here_i := cx + cy * w
+			if fc.size() != w * MAP_H or fc[here_i] < HiveDirector.ARRIVED or is_inf(fc[here_i]):
+				holding[i] = 2 if hive.director.arrived(group[i]) else 1
 			else:
-				speed *= 0.15
-				dir = Vector2.from_angle(_rng.randf() * TAU)
-		elif holding[i] < 2 and not fleeing[i] and scout[i] == 0 and fury[i] <= 0.0 and boss[i] == 0 and group[i] < bands.size():
-			var st_d: int = bands[group[i]]["stage"]
-			var here := dist[cx + cy * w]
-			# Only at the staging point itself: anyone who came another way
-			# carries on, or the whole swarm would stand in a ring round the base.
-			if st_d >= 0 and here >= 0 and here <= st_d and p.distance_squared_to(Vector2(bands[group[i]]["cell"])) < STAGE_RADIUS * STAGE_RADIUS:
-				if holding[i] == 0:
-					holding[i] = 1
-					bands[group[i]]["gathered"] = int(bands[group[i]]["gathered"]) + 1
-				speed *= 0.15   # milling about
-				dir = Vector2.from_angle(_rng.randf() * TAU)
+				var best_j := -1
+				for oy: int in range(-1, 2):
+					for ox: int in range(-1, 2):
+						var nx := cx + ox
+						var ny := cy + oy
+						if (ox != 0 or oy != 0) and nx >= 0 and ny >= 0 and nx < w and ny < MAP_H:
+							var j := nx + ny * w
+							if fc[j] < fc[here_i] and (best_j < 0 or fc[j] < fc[best_j]):
+								best_j = j
+				if best_j >= 0:
+					dir = (Vector2(best_j % w, best_j / w) - p).normalized()
+				else:
+					holding[i] = 2 if hive.director.arrived(group[i]) else 1   # as near as it gets
+		elif holding[i] == 1 and not fleeing[i]:
+			speed *= 0.15   # milling about at the staging point
+			dir = Vector2.from_angle(_rng.randf() * TAU)
 		# Spitters walk up to a generator in range to snipe it.
 		if t == 2 and not fleeing[i] and holding[i] != 1:
 			for gc: Vector2i in _generators:
@@ -2387,33 +2350,6 @@ func _pick_marked() -> void:
 	hive.intel._pick_marked()
 
 
-# Warbands live in core/hive/warbands.gd; these forward to them.
-func _setup_bands() -> void:
-	hive.warbands.night_started()
-
-
-
-
-func _update_bands(delta: float) -> void:
-	hive.tick(delta)
-
-
-
-
-
-
-func band_flank(k: int, c: Vector2i) -> void:
-	hive.warbands.band_flank(k, c)
-
-
-
-
-
-
-func _pick_band() -> int:
-	return hive.pick_band()
-
-
 func _side(c: Vector2i) -> String:
 	var d := Vector2(c - beacon)
 	if absf(d.x) > absf(d.y) * 1.3:
@@ -2628,7 +2564,7 @@ func _night_frame(delta: float) -> void:
 		if is_powered(s["cell"]):
 			_shoot(s, delta * post_rate(s["cell"]), Color("#ffe27a"))
 	_crew_repair(delta)
-	_update_bands(delta)
+	hive.tick(delta)
 	_check_last_stand()
 	_pv_t += delta
 	if _pv_t >= 0.5:

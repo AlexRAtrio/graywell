@@ -11,23 +11,38 @@ overhaul" doc in the project; this file tracks what is in the code.
 | --- | --- | --- | --- |
 | Hive memory | the whole run | `core/hive/memory.gd` | H1 |
 | Director | a night | `core/hive/director.gd` | H2 |
-| Doctrine playbook | a few minutes | `core/hive/doctrines/` (data) | H2+ |
-| Squads | one task | `core/hive/warbands.gd` (today's warbands) | H2 replaces |
+| Doctrine playbook | a few minutes | `PLAYBOOK` in `core/hive/director.gd` | H2 (data files later) |
+| Squads | one task | `director.squads` | H2 |
 | Aliens | about a second | `core/horde_sim.gd` (stance AI, fear, routes) | kept |
 
-Today (H0) the Hive is:
+Today (H2) the Hive is:
 
 - `core/hive/hive.gd`: the facade HordeSim owns (`sim.hive`). Hooks:
-  `plan_night`, `night_started`, `tick`, `alien_lost`, `night_ended`,
-  `pick_band`. `note()` logs each move (charge, regroup, come again, shift)
+  `plan_night`, `night_started`, `tick`, `spawn`, `alien_lost`,
+  `night_ended`. `note()` logs each move (charge, pivot, commit, storm, ...)
   to `hive.log`; `snapshot()` summarises the Hive's state for tools.
 - `core/hive/intel.gd`: what it knows of your base, tonight's unit mix, its
   marked target, scout reports.
-- `core/hive/warbands.gd`: staging, charging, feints, regrouping, spawn drift.
+- `core/hive/director.gd`: the night's plan. At dawn it scores the 12
+  sectors (0 = north, clockwise) and picks a doctrine (probe, probe and
+  exploit, hammer, pincer), whose tell shows in the night preview, and moves
+  spawn points to the edge behind the planned sectors. At dusk it builds the
+  doctrine's squads and holds the rest of the wave in reserve: aliens only
+  enter when a squad is released, in bursts, so nights have lulls and surges.
+  Squads march to a staging point out of range, then attack on arrival,
+  when massed, or in sync with another squad.
+
+Same-night pivots: every 2 s each attacking squad is scored. When it has
+lost a lot and gained under 2 tiles, it pivots at once, with no pullback:
+it slides to a cheaper neighbouring sector (callout plus an orange arrow on
+the map), or, when walls are what stop it, calls in a breakers squad of
+crushers and bloaters. A failed spot is marked as a killbox the planner
+avoids. One pivot per squad per 8 s. A squad that gets close commits the
+reserve; late in the night whatever is left storms in.
 
 Modules reach the sim through a weak reference, so sim and Hive free each
-other (tested). HordeSim keeps thin forwards (`bands`, `marked`,
-`_intel_share`, `_update_bands`, ...) so the game and tests didn't change.
+other (tested). HordeSim keeps thin forwards (`bands` is now `director.squads`, `marked`,
+`_intel_share`).
 
 ## The arena
 
@@ -42,12 +57,13 @@ dawn (`immortal=1`), so every night is measured.
 
 Per night: beacon damage, seconds to the first breach, buildings lost, aliens
 killed per building lost (`cost`, lower is a smarter swarm), the Hive's moves,
-how many sides it attacked from, and a checksum of the end state (same code
+how many sides it attacked from, the doctrine, and a checksum of the end state (same code
 and seed, same number). Results also go to `user://arena.json` (`out=`).
 
 Each H PR should report the arena before and after.
 
 ## Debug view
 
-F9 in game: the danger the Hive knows (red cells), each warband's spawn,
-staging point, flank and killbox, its target, and tonight's moves.
+F9 in game: the danger the Hive knows (red cells), tonight's doctrine and
+reserve, each squad's entry, route, staging point and state, the spots
+where it failed, its target, and tonight's moves.

@@ -407,10 +407,27 @@ func _drain_sim() -> void:
 		elif was == "night" and sim.phase == "day":
 			_sfx.play("dawn")
 			save_game(Profile.AUTO)
-			_show_event()
+			_show_debrief()
 		if sim.phase == "won" or sim.phase == "lost":
 			_end_of_run()
 		_refresh_ui()
+
+
+## Dawn: what the Hive learned last night, then the day's event.
+func _show_debrief() -> void:
+	var lines: Array[String] = sim.hive.memory.debrief_lines
+	if lines.is_empty():
+		_show_event()
+		return
+	var body := ""
+	for l: String in lines:
+		var cut := l.find(": ")
+		if cut > 0:
+			body += "[color=#ffb63a]%s[/color]%s\n" % [l.substr(0, cut + 1), l.substr(cut + 1)]
+		else:
+			body += l + "\n"
+	hud.show_overlay("[font_size=14][b]WHAT THE HIVE LEARNED[/b][/font_size]\n[color=#9aa38a]Night %d[/color]\n\n%s" % [sim.night - 1, body.strip_edges()],
+		[["Continue", _show_event]], true)
 
 
 ## This dawn's event, as a card with its choices.

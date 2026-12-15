@@ -84,6 +84,22 @@ what the swarm does; the Director (H2) reads it.
 - Saved as `save_state()["hive_memory"]`; older saves load with a blank
   memory.
 
+## Experiment: the scripted swarm (branch hive-scripted)
+
+`core/hive/scripted.gd` (`HiveScripted`, switched on by `Hive.SCRIPTED`)
+replaces the Director's decisions with five hand-crafted strategies:
+Flood (four sides at once), Spearhead (all massed on one side), Pincer (two
+opposite sides together), Siege (brutes and sappers first, the rest 10 s
+behind) and Feint (a small push, the real one opposite 8 s later). The night
+opens with one at random and switches to another every 30-45 s; the wave is
+split over four strategies, the last takes what's left. Squads that haven't
+attacked yet turn for the new side; squads already fighting keep fighting.
+Every switch is a message plus an orange arrow.
+
+No sector scoring, pivots, scouts, breach pushes or learning. Attackers come
+straight in on their bearing and smash what's in the way (`lane()` with a
+steep cost for leaving the straight line) instead of hunting for a gap.
+
 ## The arena
 
 Scripted bases play whole campaigns against the swarm, headless:

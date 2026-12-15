@@ -136,6 +136,11 @@ func _init(p_sim: HordeSim) -> void:
 	_sim_ref = weakref(p_sim)
 
 
+## Tonight's doctrine by name, for the overlay.
+func title() -> String:
+	return String(PLAYBOOK.get(doctrine, {"title": doctrine})["title"])
+
+
 # --- Dawn: the doctrine -------------------------------------------------------
 
 ## Picks tomorrow night's doctrine from what the swarm knows now, and says so.

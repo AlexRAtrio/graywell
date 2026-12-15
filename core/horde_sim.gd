@@ -267,6 +267,8 @@ const REGROUP_LOSS := 35.0
 const REGROUP_SECONDS := 16.0
 const REGROUP_BACK := 6.0
 const REGROUP_COOLDOWN := 40.0
+const KILLBOX_RADIUS := 6.0
+const KILLBOX_FEAR := 8.0
 const RUSH_WAIT := 8.0          # seconds after the first arrives before charging anyway
 # Exploit: spawning shifts toward the warbands that are losing fewest.
 const SHIFT_EVERY := 6.0
@@ -349,6 +351,7 @@ var endless := false               # keep going after the ship lands
 # the keeper can't shoot across them (catapults lob over).
 var solid_walls := false
 const SOLID_WALL_HP := 3.0
+const KEEPER_GUN_RATE := 1.8
 var _wallm := PackedByteArray()          # per cell: 1 where a wall stands
 var ability_fx: Array[Dictionary] = []  # {kind, a, b}: drained by the game to animate
 var _warlord_sent := false        # per raider: caution score + 5 (0..10)
@@ -382,6 +385,7 @@ var scare_cooldown := 0.0
 var cooldowns := {"flare": 0.0, "charge": 0.0, "fix": 0.0}
 var keeper_hp := KEEPER_HP
 var keeper_down := 0.0            # > 0: seconds until the keeper is back
+var keeper_post := Vector2i(-1, -1)  # a gun or catapult the keeper is manning (or heading to)
 var _flares: Array[Dictionary] = []   # {p, t}
 
 var _spawn_acc := 0.0
@@ -493,6 +497,7 @@ func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int, p_water: Array[Vecto
 	keeper_hp = keeper_max_hp()
 	keeper_down = 0.0
 	_keeper_path.clear()
+	keeper_post = Vector2i(-1, -1)
 	phase = "day"
 	night = 1
 	scrap = float(START_SCRAP)
@@ -1026,6 +1031,21 @@ func keeper_max_hp() -> float:
 
 func keeper_range() -> float:
 	return (8.0 + upgrades["k_gun"]) * (wx("range") if phase == "night" else 1.0)
+
+
+## The keeper at their post: standing by that gun or catapult, and up.
+func keeper_mans(c: Vector2i) -> bool:
+	return keeper_post == c and keeper_down <= 0.0 and structures.has(c) and Vector2(keeper["pos"]).distance_to(Vector2(c)) < 1.6
+
+
+## Fire rate multiplier for a crewed gun or catapult (crew, the keeper, or both).
+func post_rate(c: Vector2i) -> float:
+	var m := 1.0
+	if manned.has(c):
+		m *= gunner_rate()
+	if keeper_mans(c):
+		m *= KEEPER_GUN_RATE
+	return m
 
 
 func gunner_rate() -> float:
@@ -2238,6 +2258,8 @@ func _kill(i: int, push_dir: Vector2 = Vector2.ZERO, blast: float = 1.0) -> void
 	if group[i] < bands.size():
 		bands[group[i]]["lost"] = int(bands[group[i]]["lost"]) + 1
 		bands[group[i]]["recent"] = float(bands[group[i]].get("recent", 0.0)) + 1.0
+		bands[group[i]]["where"] = Vector2(bands[group[i]].get("where", Vector2.ZERO)) + pos[i]
+		bands[group[i]]["wn"] = float(bands[group[i]].get("wn", 0.0)) + 1.0
 	scrap += TYPE_SCRAP[kind[i]]
 	if boss[i]:
 		scrap += WARLORD_SCRAP
@@ -2302,7 +2324,7 @@ func _update_catapults(delta: float) -> void:
 		if best < 0:
 			cat["cooldown"] = 0.3
 			continue
-		cat["cooldown"] = 1.0 / (catapult_rate() * (gunner_rate() if manned.has(cat["cell"]) else 1.0))
+		cat["cooldown"] = 1.0 / (catapult_rate() * post_rate(cat["cell"]))
 		cat["arm"] = 1.0
 		cat["aim"] = (pos[best] - cp).angle()
 		# Lead the target a little along its path.
@@ -2483,7 +2505,10 @@ func _update_bands(delta: float) -> void:
 ## (holding 3), and when its time is up it comes again (holding 2).
 func _update_regroup(k: int, delta: float) -> void:
 	var band: Dictionary = bands[k]
-	band["recent"] = float(band.get("recent", 0.0)) * exp(-delta / 6.0)
+	var fade := exp(-delta / 6.0)
+	band["recent"] = float(band.get("recent", 0.0)) * fade
+	band["where"] = Vector2(band.get("where", Vector2.ZERO)) * fade
+	band["wn"] = float(band.get("wn", 0.0)) * fade
 	band["cd"] = maxf(0.0, float(band.get("cd", 0.0)) - delta)
 	var rg := float(band.get("regroup", 0.0))
 	if rg > 0.0:
@@ -2493,12 +2518,15 @@ func _update_regroup(k: int, delta: float) -> void:
 			var count := 0
 			for i: int in range(n):
 				if group[i] == k and holding[i] == 3:
-					holding[i] = 2
-					courage[i] = maxf(courage[i], 0.9)
+					# Back to thinking for themselves, bold, with the killbox
+					# now in what they know: the routes bend round it.
+					holding[i] = 0
+					courage[i] = maxf(courage[i], 0.8)
+					decide_t[i] = 0.0
 					count += 1
 			if count >= 10:
 				events.append(["roar", Vector2(spawn_points[k])])
-				messages.append("%d come again from the %s!" % [count, _side(spawn_points[k])])
+				messages.append("%d come again from the %s, another way!" % [count, _side(spawn_points[k])])
 		return
 	if float(band["recent"]) < REGROUP_LOSS or float(band["cd"]) > 0.0 or _last_stand:
 		return
@@ -2513,7 +2541,14 @@ func _update_regroup(k: int, delta: float) -> void:
 	band["cd"] = REGROUP_COOLDOWN
 	if count >= 10:
 		band["regroup"] = REGROUP_SECONDS
-		_repath_dirty = true   # the next routes take in what they just saw
+		# Mark the killbox as known deadly, so the next routes go round it.
+		if float(band.get("wn", 0.0)) > 1.0:
+			var at := Vector2(band["where"]) / float(band["wn"])
+			planner.add_known(at, KILLBOX_RADIUS, KILLBOX_FEAR)
+			band["killbox"] = at
+		band["where"] = Vector2.ZERO
+		band["wn"] = 0.0
+		_repath_dirty = true
 		messages.append("The swarm pulls back from the %s to regroup." % _side(spawn_points[k]))
 	else:
 		for i: int in range(n):
@@ -2773,7 +2808,7 @@ func _night_frame(delta: float) -> void:
 			_replan_next = (_replan_next + 1) % flows.size()
 	for s: Dictionary in turrets:
 		if is_powered(s["cell"]):
-			_shoot(s, delta * (gunner_rate() if manned.has(s["cell"]) else 1.0), Color("#ffe27a"))
+			_shoot(s, delta * post_rate(s["cell"]), Color("#ffe27a"))
 	_crew_repair(delta)
 	_update_bands(delta)
 	_check_last_stand()
@@ -2782,7 +2817,7 @@ func _night_frame(delta: float) -> void:
 		_pv_t = 0.0
 		_refresh_pv()
 	_update_keeper(delta)
-	if keeper_down <= 0.0:
+	if keeper_down <= 0.0 and not keeper_mans(keeper_post):
 		_shoot(keeper, delta, Color("#9fd0ff"))
 	_update_catapults(delta)
 	_update_lights(delta)

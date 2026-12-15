@@ -294,6 +294,10 @@ const BUILD := {
 	"generator": {"cost": 60, "hp": 50.0, "power": 6},
 	"catapult": {"cost": 60, "hp": 50.0, "range": 14.0, "min_range": 3.0, "rate": 0.35, "radius": 1.6, "flight": 1.1},
 }
+# Buildings bigger than one tile: width x height in tiles, from the cell
+# clicked (the anchor, top-left). Every cell is solid, blocks the swarm and
+# takes hits; the building lives in `structures` under its anchor only.
+const FOOTPRINT := {"catapult": Vector2i(2, 2)}
 const SCARE_COOLDOWN := 8.0
 const CORPSE_STAY := 12.0      # seconds a blood splat stays
 # The keeper: can be hurt by raiders in reach, goes down at 0 HP and gets up
@@ -357,6 +361,7 @@ var _replan_wait := 0
 var _danger_decay_t := 0.0
 var dist := PackedInt32Array()
 var structures := {}
+var parts := {}                          # extra cell of a multi-tile building -> its anchor
 var turrets: Array[Dictionary] = []
 var catapults: Array[Dictionary] = []
 var lights: Array[Vector2i] = []
@@ -482,6 +487,7 @@ func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int, p_water: Array[Vecto
 	weather = "clear"
 	_rng.seed = seed
 	structures = {}
+	parts = {}
 	turrets.clear()
 	catapults.clear()
 	lights.clear()
@@ -792,6 +798,7 @@ func is_powered(c: Vector2i) -> bool:
 
 ## Crew tool by day: man or unman a gun.
 func toggle_crew(c: Vector2i) -> bool:
+	c = anchor_of(c)
 	if not structures.has(c) or not (structures[c]["kind"] in ["turret", "mg", "catapult"]):
 		return false
 	if manned.has(c):
@@ -1058,7 +1065,7 @@ func keeper_range() -> float:
 
 ## The keeper at their post: standing by that gun or catapult, and up.
 func keeper_mans(c: Vector2i) -> bool:
-	return keeper_post == c and keeper_down <= 0.0 and structures.has(c) and Vector2(keeper["pos"]).distance_to(Vector2(c)) < 1.6
+	return keeper_post == c and keeper_down <= 0.0 and structures.has(c) and Vector2(keeper["pos"]).distance_to(center_of(c)) < _post_reach(c)
 
 
 ## Fire rate multiplier for a crewed gun or catapult (crew, the keeper, or both).
@@ -1182,7 +1189,7 @@ func _rebuild_lure() -> void:
 	for st: Dictionary in turrets:
 		targets.append(st["cell"])
 	for st: Dictionary in catapults:
-		targets.append(st["cell"])
+		targets.append_array(cells_of("catapult", st["cell"]))
 	for c: Vector2i in lights:
 		targets.append(c)
 	for c: Vector2i in targets:
@@ -1201,10 +1208,7 @@ func _rebuild_lure() -> void:
 func _build_flow() -> void:
 	_rebuild_lure()
 	if planner == null:
-		var hp_of := {}
-		for c: Vector2i in structures:
-			hp_of[c] = float(structures[c]["hp"])
-		planner = FlowPlannerScript.new(grid, beacon, hp_of)
+		planner = FlowPlannerScript.new(grid, beacon, _hp_map())
 		dist = planner.dist
 		flee_field = planner.flee
 		_edge_cells = planner.edge_cells
@@ -1224,10 +1228,7 @@ func _build_flow() -> void:
 ## danger, reckless ones charge straight through.
 func _plan_field(f: int) -> void:
 	var bands := BAND_DANGER_WEIGHT.size()
-	var hp_of := {}
-	for c: Vector2i in structures:
-		hp_of[c] = float(structures[c]["hp"])
-	planner.structure_hp = hp_of
+	planner.structure_hp = _hp_map()
 	flows[f] = planner.plan(BREAK_COST * float(FIELD_BREAK_MULT[f / bands]), float(BAND_DANGER_WEIGHT[f % bands]))
 
 
@@ -1248,12 +1249,85 @@ func _fields_stale() -> bool:
 
 # --- Structures and building -------------------------------------------------------
 
+## Size in tiles of a building of this kind (most are 1 x 1).
+static func footprint(what: String) -> Vector2i:
+	return FOOTPRINT.get(what, Vector2i.ONE)
+
+
+## Every cell a building of this kind covers with its anchor at c.
+static func cells_of(what: String, c: Vector2i) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	var sz := footprint(what)
+	for dy: int in range(sz.y):
+		for dx: int in range(sz.x):
+			out.append(c + Vector2i(dx, dy))
+	return out
+
+
+## The anchor of the building covering cell c, or (-1, -1) if none does.
+func anchor_of(c: Vector2i) -> Vector2i:
+	if structures.has(c):
+		return c
+	return parts.get(c, Vector2i(-1, -1))
+
+
+## True where any building stands (anchor or not).
+func occupied(c: Vector2i) -> bool:
+	return structures.has(c) or parts.has(c)
+
+
+## Middle of a building, in tile coordinates (its anchor cell for 1 x 1).
+func center_of(anchor: Vector2i) -> Vector2:
+	if not structures.has(anchor):
+		return Vector2(anchor)
+	return Vector2(anchor) + Vector2(footprint(structures[anchor]["kind"]) - Vector2i.ONE) * 0.5
+
+
+## How far from its middle the keeper can stand and still man it.
+func _post_reach(anchor: Vector2i) -> float:
+	var sz := footprint(structures[anchor]["kind"]) if structures.has(anchor) else Vector2i.ONE
+	return 1.6 + float(maxi(sz.x, sz.y) - 1) * 0.75
+
+
+## The free cell next to a building nearest to `from`, for the keeper to man
+## it from, or (-1, -1).
+func post_spot(anchor: Vector2i, from: Vector2i) -> Vector2i:
+	var best := Vector2i(-1, -1)
+	if not structures.has(anchor):
+		return best
+	var own := cells_of(structures[anchor]["kind"], anchor)
+	for cell: Vector2i in own:
+		for d: Vector2i in [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1), Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]:
+			var q := cell + d
+			if q in own or not grid.in_bounds(q) or not grid.is_passable(q):
+				continue
+			if best.x < 0 or Vector2(q).distance_to(Vector2(from)) < Vector2(best).distance_to(Vector2(from)):
+				best = q
+	return best
+
+
+## Structure HP per cell for the planner: every cell of a big building
+## costs the swarm the whole building's HP to break through.
+func _hp_map() -> Dictionary:
+	var hp_of := {}
+	for c: Vector2i in structures:
+		hp_of[c] = float(structures[c]["hp"])
+	for q: Vector2i in parts:
+		hp_of[q] = float(structures[parts[q]]["hp"])
+	return hp_of
+
+
 func can_place(what: String, c: Vector2i) -> bool:
 	if what == "mine" and mines.has(c):
 		return false
-	return (phase == "day" and grid.in_bounds(c) and grid.get_terrain(c) == TileGrid.Terrain.OPEN
-		and TileGrid.distance(c, beacon) > 1 and scrap >= float(BUILD[what]["cost"])
-		and Vector2i(Vector2(keeper["pos"]).round()) != c)
+	if phase != "day" or scrap < float(BUILD[what]["cost"]):
+		return false
+	var kc := Vector2i(Vector2(keeper["pos"]).round())
+	for q: Vector2i in cells_of(what, c):
+		if not (grid.in_bounds(q) and grid.get_terrain(q) == TileGrid.Terrain.OPEN
+				and TileGrid.distance(q, beacon) > 1 and kc != q):
+			return false
+	return true
 
 
 func _place(what: String, c: Vector2i, free: bool = false) -> void:
@@ -1263,7 +1337,10 @@ func _place(what: String, c: Vector2i, free: bool = false) -> void:
 		if not free:
 			scrap -= int(spec["cost"])
 		return
-	grid.set_terrain(c, TileGrid.Terrain.WALL)
+	for q: Vector2i in cells_of(what, c):
+		grid.set_terrain(q, TileGrid.Terrain.WALL)
+		if q != c:
+			parts[q] = c
 	structures[c] = {"kind": what, "hp": spec["hp"], "max_hp": spec["hp"]}
 	if what == "wall":
 		_wallm[grid.index_of(c)] = 1
@@ -1276,7 +1353,7 @@ func _place(what: String, c: Vector2i, free: bool = false) -> void:
 	if what == "light":
 		lights.append(c)
 	if what == "catapult":
-		catapults.append({"pos": Vector2(c), "cell": c, "cooldown": 1.0, "arm": 0.0})
+		catapults.append({"pos": center_of(c), "cell": c, "cooldown": 1.0, "arm": 0.0})
 	if not free:
 		scrap -= int(spec["cost"])
 	_recompute_power()
@@ -1285,6 +1362,7 @@ func _place(what: String, c: Vector2i, free: bool = false) -> void:
 
 
 func repair_cost(c: Vector2i) -> int:
+	c = anchor_of(c)
 	if not structures.has(c):
 		return 0
 	var st: Dictionary = structures[c]
@@ -1294,6 +1372,7 @@ func repair_cost(c: Vector2i) -> int:
 
 ## Repairing by day: pay for the missing HP, cheaper than rebuilding.
 func _repair(c: Vector2i) -> void:
+	c = anchor_of(c)
 	var cost := repair_cost(c)
 	if phase != "day" or cost <= 0 or scrap < cost:
 		return
@@ -1309,6 +1388,7 @@ func _sell(c: Vector2i) -> void:
 		mines.erase(c)
 		scrap += int(BUILD["mine"]["cost"])
 		return
+	c = anchor_of(c)
 	if phase != "day" or not structures.has(c):
 		return
 	var st: Dictionary = structures[c]
@@ -1323,9 +1403,11 @@ func _remove_structure(c: Vector2i) -> void:
 
 func _remove_structure_only(c: Vector2i) -> void:
 	var was: String = structures[c]["kind"] if structures.has(c) else ""
+	for q: Vector2i in cells_of(was, c):
+		parts.erase(q)
+		grid.set_terrain(q, TileGrid.Terrain.OPEN)
 	structures.erase(c)
 	_wallm[grid.index_of(c)] = 0
-	grid.set_terrain(c, TileGrid.Terrain.OPEN)
 	for t: Dictionary in turrets.duplicate():
 		if t["cell"] == c:
 			turrets.erase(t)
@@ -1344,16 +1426,21 @@ func _remove_structure_only(c: Vector2i) -> void:
 	structures_changed = true
 
 
+## Hits the building covering cell c (any of its cells).
 func _damage_structure(c: Vector2i, amount: float) -> void:
+	c = anchor_of(c)
+	if c.x < 0:
+		return
 	var st: Dictionary = structures[c]
 	st["hp"] = float(st["hp"]) - amount
 	hive.memory.structure_hit(c, amount, st["kind"], float(st["hp"]) <= 0.0)
 	if float(st["hp"]) <= 0.0:
-		_splats.append({"p": Vector2(c), "t": 3.0})
+		var mid := center_of(c)
+		_splats.append({"p": mid, "t": 3.0})
 		messages.append("A %s was destroyed." % st["kind"])
-		events.append(["crash", Vector2(c)])
+		events.append(["crash", mid])
 		_remove_structure(c)
-		_cheer(Vector2(c), 6.0)
+		_cheer(mid, 6.0)
 
 
 # --- Waves -------------------------------------------------------------------------
@@ -1659,7 +1746,7 @@ func _step(from: int, to: int, dt: float) -> void:
 			flee_t[i] += dt
 		elif dir != Vector2.ZERO:
 			var ahead := Vector2i(cx, cy) + Vector2i(dir.round())
-			if structures.has(ahead) and p.distance_squared_to(Vector2(ahead)) < 1.0:
+			if occupied(ahead) and p.distance_squared_to(Vector2(ahead)) < 1.0:
 				if t == 4:
 					# Sapper: the charge goes off against the wall.
 					_sapper_blast(Vector2(ahead))
@@ -1672,7 +1759,7 @@ func _step(from: int, to: int, dt: float) -> void:
 			var li := _lure[cx + cy * w]
 			if li >= 0:
 				var lc := grid.cell_at_index(li)
-				if structures.has(lc):
+				if occupied(lc):
 					if p.distance_squared_to(Vector2(lc)) < 1.0:
 						_damage_structure(lc, maxf(TYPE_DPS[t], 0.5) * dt)
 						speed = 0.0
@@ -1801,7 +1888,7 @@ func _clear_line(a: Vector2, b: Vector2) -> bool:
 	for k: int in range(1, steps):
 		var q := a.lerp(b, float(k) / steps)
 		var c := Vector2i(roundi(q.x), roundi(q.y))
-		if c != Vector2i(roundi(b.x), roundi(b.y)) and not _open(q) and not structures.has(c):
+		if c != Vector2i(roundi(b.x), roundi(b.y)) and not _open(q) and not occupied(c):
 			return false
 	return true
 
@@ -1868,7 +1955,7 @@ func _hold_dir(c: Vector2i, fallback: Vector2) -> Vector2:
 	var out := Vector2.ZERO
 	for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(-1, -1), Vector2i(1, -1), Vector2i(-1, 1)]:
 		var q := c + d
-		if not grid.in_bounds(q) or not grid.is_passable(q) or structures.has(q):
+		if not grid.in_bounds(q) or not grid.is_passable(q) or occupied(q):
 			continue
 		var v := position_value(Vector2(q))
 		if v > best:
@@ -2337,11 +2424,15 @@ func _update_catapults(delta: float) -> void:
 func _sapper_blast(at: Vector2) -> void:
 	_blasts.append({"p": at, "t": 0.0, "r": SAPPER_RADIUS})
 	var c := Vector2i(at.round())
+	var hit := {}   # a big building takes the blast once, however many cells it covers
 	for dy: int in range(-2, 3):
 		for dx: int in range(-2, 3):
 			var q := c + Vector2i(dx, dy)
-			if structures.has(q) and Vector2(q).distance_to(at) <= SAPPER_RADIUS:
-				_damage_structure(q, SAPPER_DAMAGE)
+			if occupied(q) and Vector2(q).distance_to(at) <= SAPPER_RADIUS:
+				hit[anchor_of(q)] = true
+	for a: Vector2i in hit:
+		if structures.has(a):
+			_damage_structure(a, SAPPER_DAMAGE)
 
 
 ## Per-type extras in the sim step: snipers fire at buildings in range,
@@ -2354,11 +2445,11 @@ func _type_actions(i: int, t: int, b: int) -> void:
 			var best_rank := 99
 			for c: Vector2i in structures:
 				var rank := -1 if c == marked else _sabotage_rank(c)
-				if rank < best_rank and p.distance_to(Vector2(c)) <= SNIPER_RANGE:
+				if rank < best_rank and p.distance_to(center_of(c)) <= SNIPER_RANGE:
 					best_rank = rank
 					best = c
 			if best.x >= 0:
-				_tracers.append({"a": p, "b": Vector2(best), "t": 0.1, "color": Color("#c8e03a")})
+				_tracers.append({"a": p, "b": center_of(best), "t": 0.1, "color": Color("#c8e03a")})
 				var kind_hit: String = structures[best]["kind"]
 				_damage_structure(best, SNIPER_DAMAGE)
 				if kind_hit == "generator" and not structures.has(best):
@@ -2566,7 +2657,7 @@ func use_ability(name: String, at: Vector2) -> bool:
 			var r: float = spec["radius"]
 			var fixed := 0
 			for c: Vector2i in structures:
-				if Vector2(c).distance_to(kp) <= r:
+				if center_of(c).distance_to(kp) <= r:
 					var st: Dictionary = structures[c]
 					var was := float(st["hp"])
 					st["hp"] = minf(float(st["max_hp"]), float(st["hp"]) + float(st["max_hp"]) * float(spec["share"]))

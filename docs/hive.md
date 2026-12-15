@@ -32,13 +32,22 @@ Today (H2) the Hive is:
   Squads march to a staging point out of range, then attack on arrival,
   when massed, or in sync with another squad.
 
+Attack lanes: an attacking squad follows its own lane into its sector. Walls
+in the lane are broken rather than walked round, and leaving the lane costs,
+so it comes straight in on its side instead of circling the base under the
+guns to the cheapest gap. Sectors are scored the same way (rays across each
+lane).
+
 Same-night pivots: every 2 s each attacking squad is scored. When it has
-lost a lot and gained under 2 tiles, it pivots at once, with no pullback:
-it slides to a cheaper neighbouring sector (callout plus an orange arrow on
-the map), or, when walls are what stop it, calls in a breakers squad of
-crushers and bloaters. A failed spot is marked as a killbox the planner
-avoids. One pivot per squad per 8 s. A squad that gets close commits the
-reserve; late in the night whatever is left storms in.
+lost a lot and gained under 2 tiles, it changes plan at once. Walls in the
+way (first time): a breakers squad of crushers and bloaters. Otherwise two
+scout parties run for two other sides, well apart, while the rest head round
+out of range for the likelier one. After a short look (or 10 s) the squad,
+backed by the reserve, strikes where the scouts bled least, at a run. A second
+squad failing meanwhile waits on the same scouts. After three changes of
+plan it just hits the weakest side. Each step gets a callout and an arrow
+(thin and pale for scouts, thick and orange for the strike). A failed spot
+is marked as a killbox the planner avoids.
 
 - `core/hive/memory.gd` (H1): what it has learned across nights, saved
   with the game. See "Hive memory" below.
@@ -74,6 +83,23 @@ what the swarm does; the Director (H2) reads it.
   "What the Hive learned", in the F9 panel, and by the arena (`debrief=1`).
 - Saved as `save_state()["hive_memory"]`; older saves load with a blank
   memory.
+
+## The scripted swarm (title screen: SWARM AI > Scripted)
+
+`core/hive/scripted.gd` (`HiveScripted`, picked by `HordeSim.scripted_ai`,
+set from the title screen's switch, kept in saves; arena `ai=scripted`)
+replaces the Director's decisions with five hand-crafted strategies:
+Flood (four sides at once), Spearhead (all massed on one side), Pincer (two
+opposite sides together), Siege (brutes and sappers first, the rest 10 s
+behind) and Feint (a small push, the real one opposite 8 s later). The night
+opens with one at random and switches to another every 30-45 s; the wave is
+split over four strategies, the last takes what's left. Squads that haven't
+attacked yet turn for the new side; squads already fighting keep fighting.
+Every switch is a message plus an orange arrow.
+
+No sector scoring, pivots, scouts, breach pushes or learning. Attackers come
+straight in on their bearing and smash what's in the way (`lane()` with a
+steep cost for leaving the straight line) instead of hunting for a gap.
 
 ## The arena
 

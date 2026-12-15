@@ -171,7 +171,8 @@ func _panel_text(sim: HordeSim) -> String:
 	if String(snap["reason"]) != "":
 		t += "[color=#9aa38a]%s[/color]\n" % String(snap["reason"])
 	t += "On the map %d, still to come %d.\n" % [sim.n, sim.to_spawn]
-	t += "Doctrine: [b]%s[/b].  Reserve %d.\n" % [String(HiveDirector.PLAYBOOK[snap["doctrine"]]["title"]), snap["reserve"]]
+	t += "Swarm AI: [b]%s[/b].\n" % ("scripted" if bool(snap["scripted"]) else "adaptive")
+	t += "Doctrine: [b]%s[/b].  Reserve %d.\n" % [String(snap["title"]), snap["reserve"]]
 	var squads: Array = snap["squads"]
 	if sim.phase == "night" and not squads.is_empty():
 		t += "\n[b]Squads[/b]\n"

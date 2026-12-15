@@ -56,6 +56,8 @@ const MAPS := [
 		"blurb": "The beacon on a rocky plateau ringed by cliffs, with a few ramps up. A good first map."},
 	{"name": "Drowned City", "gen": "generate_city", "seed": 23,
 		"blurb": "A flooded city. The beacon's square sits on an island: five bridges, a maze of streets and houses, a canyon to the north-west. Harder."},
+	{"name": "Debug: night 5", "gen": "generate", "seed": 11, "start_night": 5, "scrap": 3000,
+		"blurb": "For testing the swarm. Graywell Plateau, starting on day 5 with 3000 scrap. F9 shows what the Hive is thinking."},
 ]
 var _paused := false
 var _speed := 1
@@ -117,7 +119,16 @@ func _new_game(seed: int = -1) -> void:
 	sim = Sim.new()
 	_sim_seed = seed if seed >= 0 else _rng.randi()
 	sim.solid_walls = bool(Profile.setting("solid_walls"))
+	sim.scripted_ai = bool(Profile.setting("scripted_ai"))   # the title screen's swarm AI switch
 	sim.setup(map.grid, map.beacon, _sim_seed, map.water_cells, map.bridge_cells)
+	var m: Dictionary = MAPS[map_index]
+	if m.has("start_night"):
+		# Debug start: a later night straight away, with plenty to build with.
+		sim.night = int(m["start_night"])
+		sim._pick_spawn_points()
+		sim.plan_wave()
+	if m.has("scrap"):
+		sim.scrap = float(m["scrap"])
 	_speed = int(Profile.setting("speed"))
 	_paused = false
 	_recorded = false
@@ -136,7 +147,7 @@ func _new_game(seed: int = -1) -> void:
 	_mm.visible_instance_count = 0
 	camera.position = (Vector2(map.beacon) + Vector2(0.5, 0.5)) * TILE
 	_set_zoom(1)
-	_say("Day 1: build, then Enter.")
+	_say("Day %d: build, then Enter." % sim.night)
 	_last_phase = sim.phase
 	_refresh_ui()
 
@@ -978,14 +989,16 @@ func _draw_fx() -> void:
 		for m: Dictionary in sim.hive.log:
 			var age: float = sim._night_time - float(m["t"])
 			var to: Vector2i = m["to"]
-			if m["what"] != "pivot" or age > 3.0 or to.x < 0:
+			var scouting: bool = m["what"] == "scout"
+			if (m["what"] != "pivot" and not scouting) or age > 3.0 or to.x < 0:
 				continue
 			var fade := 1.0 - age / 3.0
 			var a := Vector2(m["cell"]) * TILE + Vector2(8, 8)
 			var b := Vector2(to) * TILE + Vector2(8, 8)
 			var tip := a.lerp(b, minf(1.0, 0.35 + age * 0.4))
-			var col := Color(1.0, 0.55, 0.2, 0.85 * fade)
-			_fx.draw_line(a, tip, col, 3.0)
+			# Scouts: a thin pale arrow; the strike: a thick orange one.
+			var col := Color(1.0, 0.9, 0.6, 0.7 * fade) if scouting else Color(1.0, 0.55, 0.2, 0.85 * fade)
+			_fx.draw_line(a, tip, col, 1.5 if scouting else 3.0)
 			var dir := (b - a).normalized()
 			_fx.draw_colored_polygon(PackedVector2Array([tip + dir * 9.0, tip - dir * 3.0 + dir.orthogonal() * 7.0, tip - dir * 3.0 - dir.orthogonal() * 7.0]), col)
 	# Caches and stranded survivors, by day and night.

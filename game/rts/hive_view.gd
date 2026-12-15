@@ -2,9 +2,9 @@ extends Node2D
 ## F9: a developer's view of the swarm's mind. On the map: the danger the
 ## Hive knows (red cells), what it remembers of your base by sector (the
 ## wedges round the beacon: fire F, wall layers W, how sure it is), each
-## warband's route from its spawn to its staging
-## ring, its flank and its killbox, and the defence it targets. In a panel at
-## the top right: tonight's warbands and moves. Reads HordeSim.hive and the
+## squad's way in, staging ring and where it failed, and the defence it
+## targets. In a panel at the top right: tonight's doctrine, squads and
+## moves, the last dawn debrief and the keeper's habits. Reads HordeSim.hive and the
 ## planner's danger maps; changes nothing.
 
 const TILE := TopdownMap.TILE
@@ -103,32 +103,27 @@ func _draw() -> void:
 	if sim.phase != "night":
 		return
 	var snap := sim.hive.snapshot()
-	var bands: Array = snap["bands"]
-	for k: int in range(bands.size()):
-		var b: Dictionary = bands[k]
+	var squads: Array = snap["squads"]
+	for k: int in range(squads.size()):
+		var q: Dictionary = squads[k]
+		if q["state"] == "waiting" or q["state"] == "spent":
+			continue
 		var col := BAND_COLORS[k % BAND_COLORS.size()]
-		var sp := _at(b["spawn"])
-		var stage: Vector2i = b["stage"]
-		var head := sp
-		var tag_at := sp + Vector2(0, -10)
-		if stage.x >= 0:
-			head = _at(stage)
-			tag_at = head + Vector2(0, -HiveWarbands.STAGE_RADIUS * TILE - 6)
-			draw_dashed_line(sp, head, Color(col, 0.45), 1.0, 6.0)
-			draw_arc(head, HiveWarbands.STAGE_RADIUS * TILE, 0.0, TAU, 40, Color(col, 0.6), 1.5)
-		draw_circle(sp, 5.0, Color(col, 0.9))
-		_tag(font, tag_at, "B%d %s" % [k, b["state"]], col)
-		var flank: Vector2i = b["flank"]
-		if flank.x >= 0:
-			var fl := _at(flank)
-			draw_line(head, fl, Color(col, 0.9), 2.0)
-			draw_circle(fl, 4.0, col)
-			_tag(font, fl + Vector2(0, -8), "B%d flank" % k, col)
-		var box: Vector2 = b["killbox"]
+		var stage: Vector2i = q["stage"]
+		if stage.x < 0:
+			continue
+		var head := _at(stage)
+		var entry: Vector2i = q["entry"]
+		if entry.x >= 0:
+			draw_circle(_at(entry), 4.0, Color(col, 0.9))
+			draw_dashed_line(_at(entry), head, Color(col, 0.35), 1.0, 6.0)
+		draw_arc(head, HiveDirector.STAGE_RADIUS * TILE, 0.0, TAU, 40, Color(col, 0.6), 1.5)
+		_tag(font, head + Vector2(0, -HiveDirector.STAGE_RADIUS * TILE - 6), "S%d %s, %s" % [k, q["role"], q["state"]], col)
+		var box: Vector2 = q["killbox"]
 		if box.x >= 0.0:
 			var bx := box * TILE + Vector2(TILE, TILE) * 0.5
-			draw_arc(bx, HiveWarbands.KILLBOX_RADIUS * TILE, 0.0, TAU, 40, Color(1, 0.25, 0.25, 0.85), 2.0)
-			_tag(font, bx, "killbox", Color(1, 0.45, 0.45))
+			draw_arc(bx, HiveDirector.KILLBOX_RADIUS * TILE, 0.0, TAU, 40, Color(1, 0.25, 0.25, 0.85), 2.0)
+			_tag(font, bx, "failed here", Color(1, 0.45, 0.45))
 	var marked: Vector2i = snap["marked"]
 	if sim.structures.has(marked):
 		_tag(font, _at(marked) + Vector2(0, 22), "target", Color(1, 0.35, 0.4))
@@ -176,16 +171,15 @@ func _panel_text(sim: HordeSim) -> String:
 	if String(snap["reason"]) != "":
 		t += "[color=#9aa38a]%s[/color]\n" % String(snap["reason"])
 	t += "On the map %d, still to come %d.\n" % [sim.n, sim.to_spawn]
-	var bands: Array = snap["bands"]
-	if sim.phase == "night" and not bands.is_empty():
-		t += "\n[b]Warbands[/b]\n"
-		for k: int in range(bands.size()):
-			var b: Dictionary = bands[k]
+	t += "Doctrine: [b]%s[/b].  Reserve %d.\n" % [String(HiveDirector.PLAYBOOK[snap["doctrine"]]["title"]), snap["reserve"]]
+	var squads: Array = snap["squads"]
+	if sim.phase == "night" and not squads.is_empty():
+		t += "\n[b]Squads[/b]\n"
+		for k: int in range(squads.size()):
+			var q: Dictionary = squads[k]
 			var col := BAND_COLORS[k % BAND_COLORS.size()].to_html(false)
-			var extra := ""
-			if int(b["gathered"]) > 0:
-				extra = ", %d massed" % b["gathered"]
-			t += "[color=#%s]B%d[/color] %s, %s%s.  Lost %d of %d.\n" % [col, k, sim._side(b["spawn"]), b["state"], extra, b["lost"], b["spawned"]]
+			var where := sim._side(q["stage"]) if Vector2i(q["stage"]).x >= 0 else "?"
+			t += "[color=#%s]S%d[/color] %s, %s, %s.  Lost %d of %d.\n" % [col, k, q["role"], where, q["state"], q["lost"], q["spawned"]]
 	var lines: Array[String] = sim.hive.memory.debrief_lines
 	if not lines.is_empty():
 		t += "\n[b]Last dawn[/b]\n[color=#9aa38a]%s[/color]\n" % "\n".join(lines)
@@ -201,5 +195,5 @@ func _panel_text(sim: HordeSim) -> String:
 	for m: Dictionary in log.slice(maxi(0, log.size() - 6)):
 		var col := BAND_COLORS[int(m["band"]) % BAND_COLORS.size()].to_html(false)
 		var sz := " (%d)" % m["size"] if int(m["size"]) > 0 else ""
-		t += "[color=#9aa38a]%3ds[/color]  [color=#%s]B%d[/color] %s, %s%s\n" % [int(m["t"]), col, m["band"], m["what"], m["side"], sz]
+		t += "[color=#9aa38a]%3ds[/color]  [color=#%s]S%d[/color] %s, %s%s\n" % [int(m["t"]), col, m["band"], m["what"], m["side"], sz]
 	return t.strip_edges()

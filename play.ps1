@@ -1,6 +1,6 @@
 # Opens the game. Uses $env:GODOT if set, otherwise the build in tools/godot/.
 # Run with: powershell -ExecutionPolicy Bypass -File .\play.ps1
-# Another scene: ... -File .\play.ps1 res://game/spike/horde_spike.tscn
+# Another scene: ... -File .\play.ps1 res://path/to/scene.tscn
 param([string]$Scene = "")
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot

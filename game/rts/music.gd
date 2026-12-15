@@ -25,6 +25,7 @@ var _thread: Thread
 var _ready_streams := {}
 var _mutex := Mutex.new()
 var _rng := RandomNumberGenerator.new()
+var _pending: Array[String] = []
 
 
 func _ready() -> void:
@@ -34,8 +35,13 @@ func _ready() -> void:
 		p.bus = Profile.ensure_bus("Music")
 		add_child(p)
 		_players[k] = p
-	_thread = Thread.new()
-	_thread.start(_generate)
+	if OS.has_feature("threads"):
+		_thread = Thread.new()
+		_thread.start(_generate)
+	else:
+		# A web build without threads: make one layer per frame instead.
+		_rng.seed = 11
+		_pending = ["day", "night", "drums", "swarm", "rain", "wind"]
 
 
 func _exit_tree() -> void:
@@ -44,6 +50,9 @@ func _exit_tree() -> void:
 
 
 func _process(delta: float) -> void:
+	if not _pending.is_empty():
+		var k: String = _pending.pop_front()
+		_publish(k, call("_" + ("swarm_bed" if k == "swarm" else k)))
 	_mutex.lock()
 	for k: String in _ready_streams:
 		var p: AudioStreamPlayer = _players[k]

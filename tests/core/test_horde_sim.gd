@@ -8,6 +8,7 @@ const DT := 1.0 / 60.0
 func _sim(seed: int = 7) -> HordeSim:
 	var sim := HordeSim.new()
 	sim.setup(TileGrid.new(HordeSim.MAP_W, HordeSim.MAP_H), Vector2i(48, 32), seed)
+	sim.hive.director = HiveDirector.new(sim)   # releases nothing until its first tick
 	return sim
 
 

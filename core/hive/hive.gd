@@ -13,6 +13,10 @@ extends RefCounted
 ## Individual aliens (stance, fear, routes) stay in HordeSim.
 
 ## The sim this belongs to. Weak, so the two don't keep each other alive.
+## Experiment (branch hive-scripted): a few hand-crafted strategies,
+## switched at random during the night, instead of the adaptive Director.
+const SCRIPTED := true
+
 var _sim_ref: WeakRef
 var intel: HiveIntel
 var director: HiveDirector
@@ -25,7 +29,7 @@ var log: Array[Dictionary] = []
 func _init(p_sim: HordeSim) -> void:
 	_sim_ref = weakref(p_sim)
 	intel = HiveIntel.new(p_sim)
-	director = HiveDirector.new(p_sim)
+	director = HiveScripted.new(p_sim) if SCRIPTED else HiveDirector.new(p_sim)
 	memory = HiveMemory.new(p_sim)
 
 
@@ -101,5 +105,5 @@ func snapshot() -> Dictionary:
 			"gathered": int(sq["gathered"]), "spawned": int(sq["spawned"]), "lost": int(sq["lost"]),
 			"planned": int(sq["planned"]), "pivots": int(sq["pivots"]),
 		})
-	return {"doctrine": director.doctrine, "squads": out, "reserve": director._reserve,
+	return {"doctrine": director.doctrine, "title": director.title(), "squads": out, "reserve": director._reserve,
 		"marked": intel.marked, "intel": intel._intel_share, "reason": sim.wave_reason}

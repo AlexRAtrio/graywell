@@ -1,6 +1,6 @@
 name: release builds
 
-# Builds the Windows and macOS downloads with Godot's export templates.
+# Builds the Windows and macOS downloads and the web build with Godot's export templates.
 # Runs on pull requests that touch the export setup, on version tags
 # (v*), and by hand from the Actions tab. The builds are attached to the
 # run as artifacts; a tag also makes a draft GitHub release with them.
@@ -51,15 +51,19 @@ jobs:
       - name: Export
         run: |
           G=~/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64
-          mkdir -p build/windows build/macos
+          mkdir -p build/windows build/macos build/web
           $G --headless --path . --import || true
           $G --headless --path . --export-release "Windows" build/windows/Graywell.exe
           $G --headless --path . --export-release "macOS" build/macos/Graywell.zip
+          $G --headless --path . --export-release "Web" build/web/index.html
           ls -la build/windows build/macos
           test -s build/windows/Graywell.exe
           test -s build/macos/Graywell.zip
+          test -s build/web/index.html
+          ls -la build/web
           cd build/windows && zip -q ../Graywell-windows.zip Graywell.exe && cd ../..
           cp build/macos/Graywell.zip build/Graywell-macos.zip
+          cd build/web && zip -q -r ../Graywell-web.zip . && cd ../..
 
       - uses: actions/upload-artifact@v4
         with:
@@ -71,10 +75,30 @@ jobs:
           name: Graywell-macos
           path: build/Graywell-macos.zip
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Graywell-web
+          path: build/Graywell-web.zip
+
+      # Uploads to itch.io with butler when the repository has an ITCH_GAME
+      # variable (user/game, e.g. someone/graywell) and a BUTLER_API_KEY
+      # secret. Tags and hand-started runs only.
+      - name: Push to itch.io
+        if: github.event_name != 'pull_request' && vars.ITCH_GAME != ''
+        env:
+          BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+        run: |
+          curl -fsSL -o /tmp/butler.zip https://broth.itch.zone/butler/linux-amd64/LATEST/archive/default
+          unzip -q /tmp/butler.zip -d /tmp/butler && chmod +x /tmp/butler/butler
+          V="${GITHUB_REF_NAME}"
+          /tmp/butler/butler push build/web "${{ vars.ITCH_GAME }}:html5" --userversion "$V"
+          /tmp/butler/butler push build/windows "${{ vars.ITCH_GAME }}:windows" --userversion "$V"
+          /tmp/butler/butler push build/Graywell-macos.zip "${{ vars.ITCH_GAME }}:mac" --userversion "$V"
+
       - name: Draft release for a tag
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" build/Graywell-windows.zip build/Graywell-macos.zip \
+          gh release create "${GITHUB_REF_NAME}" build/Graywell-windows.zip build/Graywell-macos.zip build/Graywell-web.zip \
             --draft --title "Graywell ${GITHUB_REF_NAME}" --notes "Windows: unzip and run Graywell.exe. macOS: unzip, then right-click Graywell.app and choose Open the first time."

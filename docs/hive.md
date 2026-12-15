@@ -32,13 +32,22 @@ Today (H2) the Hive is:
   Squads march to a staging point out of range, then attack on arrival,
   when massed, or in sync with another squad.
 
+Attack lanes: an attacking squad follows its own lane into its sector. Walls
+in the lane are broken rather than walked round, and leaving the lane costs,
+so it comes straight in on its side instead of circling the base under the
+guns to the cheapest gap. Sectors are scored the same way (rays across each
+lane).
+
 Same-night pivots: every 2 s each attacking squad is scored. When it has
-lost a lot and gained under 2 tiles, it pivots at once, with no pullback:
-it slides to a cheaper neighbouring sector (callout plus an orange arrow on
-the map), or, when walls are what stop it, calls in a breakers squad of
-crushers and bloaters. A failed spot is marked as a killbox the planner
-avoids. One pivot per squad per 8 s. A squad that gets close commits the
-reserve; late in the night whatever is left storms in.
+lost a lot and gained under 2 tiles, it changes plan at once. Walls in the
+way (first time): a breakers squad of crushers and bloaters. Otherwise two
+scout parties run for two other sides, well apart, while the rest head round
+out of range for the likelier one. After a short look (or 10 s) the squad,
+backed by the reserve, strikes where the scouts bled least, at a run. A second
+squad failing meanwhile waits on the same scouts. After three changes of
+plan it just hits the weakest side. Each step gets a callout and an arrow
+(thin and pale for scouts, thick and orange for the strike). A failed spot
+is marked as a killbox the planner avoids.
 
 - `core/hive/memory.gd` (H1): what it has learned across nights, saved
   with the game. See "Hive memory" below.

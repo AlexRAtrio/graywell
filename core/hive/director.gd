@@ -47,6 +47,14 @@ const KILLBOX_RADIUS := 6.0
 const KILLBOX_FEAR := 8.0
 const STORM_AT := 80.0             # seconds into the night: the rest storms
 const STORM_LATEST := 140.0        # ...everything left goes by now regardless
+const LANE_WIDTH := 0.45           # radians either side of a sector's bearing its lane may use
+const LANE_SIDE_COST := 12.0       # per cell (and per radian beyond) for straying out of the lane
+const LANE_BREAK := 0.25           # attackers break walls at the brutes' rate instead of walking round
+const SCOUTS_EACH := 7             # aliens in each scout party
+const SCOUT_MARCH := 2.5           # scouts run this much faster than a march
+const SCOUT_VERDICT := 10.0        # seconds after scouting starts, the strike goes anyway
+const SCOUT_LOOK := 2.5            # seconds a scout party attacks before it counts
+const STRIKE_MARCH := 1.4          # a strike hurries this much faster than a march
 
 ## The playbook. Each squad: role, which sector (pick), share of the wave,
 ## when it's released (s), and when it attacks (go). Picks: "cheap:N" the
@@ -112,10 +120,11 @@ var _reserve := 0                      # aliens held back for pivots and the sto
 var _stormed := false
 var _eval_t := 0.0
 var _hp_at_dusk := 0
-var _into := PackedFloat32Array()      # cost from each cell to the beacon
 ## Tonight's planned sector per doctrine squad, picked at dawn (-1: decided
 ## during the night), and the map-edge entry for each.
 var _plan_sectors: Array[int] = []
+var _lanes := {}                       # sector -> its lane (route costs), until structures change
+var _lanes_built := -1                 # structure count the lanes were built for
 
 
 func _init(p_sim: HordeSim) -> void:
@@ -192,6 +201,8 @@ func night_started() -> void:
 	var sim: HordeSim = _sim_ref.get_ref()
 	squads.clear()
 	_queue.clear()
+	_lanes.clear()
+	_lanes_built = sim.structures.size()
 	_fails.resize(SECTORS)
 	_fails.fill(0)
 	_stormed = false
@@ -239,10 +250,14 @@ func tick(delta: float) -> void:
 			sq["state"] = "marching"
 		if sq["state"] == "marching" or sq["state"] == "staged":
 			_maybe_go(sq, delta)
+	for k: int in range(squads.size()):
+		if squads[k]["state"] == "scouting":
+			_scout_verdict(k)
 	_sync_go()
 	_eval_t += delta
 	if _eval_t >= EVAL_EVERY:
 		_eval_t = 0.0
+		_refresh_lanes()
 		for k: int in range(squads.size()):
 			_evaluate(k)
 	if not _stormed and (now >= STORM_AT or (now > 30.0 and _idle())) and (_reserve > 0 or sim.to_spawn > 0):
@@ -303,7 +318,12 @@ func arrived(k: int) -> bool:
 		return true
 	var sq := squads[k]
 	if sq["state"] == "assault":
+		if float(sq.get("since", 0.0)) > sim._night_time:
+			sq["since"] = sim._night_time   # a scout party starts its look
 		return true
+	if sq["state"] == "scouting":
+		sq["gathered"] = int(sq["gathered"]) + 1
+		return false
 	if sq["go"] == "arrive":
 		sq["state"] = "assault"
 		sq["since"] = sim._night_time
@@ -340,7 +360,8 @@ func _new_squad(role: String, sector: int, planned: int, go: String) -> Dictiona
 		"pick": "", "at": 0.0, "entry": Vector2i(-1, -1), "cell": Vector2i(-1, -1), "stage": -1,
 		"route": PackedFloat32Array(), "gathered": 0, "spawned": 0, "lost": 0, "recent": 0.0,
 		"where": Vector2.ZERO, "wn": 0.0, "cd": 0.0, "pivots": 0, "first_at": -1.0,
-		"progress": [], "weight": 1.0, "feint": false, "committed": false}
+		"progress": [], "weight": 1.0, "feint": false, "committed": false,
+		"lane": PackedFloat32Array(), "speed": 1.0, "best_d": 1 << 30}
 
 
 ## Points squad sq at sector k: its staging point there, the route to it and
@@ -354,6 +375,7 @@ func _aim(sq: Dictionary, k: int) -> void:
 	sq["route"] = _route_to(stage)
 	sq["gathered"] = 0
 	sq["entry"] = _entry_for(k)
+	sq["lane"] = lane(k)
 
 
 func _release(sq: Dictionary, count: int, kinds: Array = []) -> void:
@@ -455,6 +477,9 @@ func _evaluate(k: int) -> void:
 		return
 	if alive == 0:
 		return
+	sq["best_d"] = mini(int(sq["best_d"]), best_d)
+	if float(sq.get("since", 0.0)) > sim._night_time:
+		sq["since"] = sim._night_time   # a scout party is in: its look starts
 	# Close to the beacon: throw in the reserve while it's working.
 	if best_d <= CLOSE and not bool(sq["committed"]) and _reserve > 0:
 		sq["committed"] = true
@@ -466,6 +491,8 @@ func _evaluate(k: int) -> void:
 		return
 	if float(sq["cd"]) > 0.0 or sim._night_time - float(sq.get("since", 0.0)) < 4.0 or hist.size() < 2:
 		return
+	if sq["role"] == "scout":
+		return   # scouts report; the squad that sent them decides
 	var gained := float(hist[0]) - mean
 	var losses := float(sq["recent"])
 	if losses >= maxf(FAIL_MIN, FAIL_SHARE * (alive + losses)) and gained < FAIL_PROGRESS:
@@ -511,31 +538,177 @@ func _pivot(k: int, alive: int) -> void:
 		sim.messages.append("Your %s wall holds them. Crushers and bloaters are coming for it." % side)
 		sim.hive.note("switch tool", k, from_cell, count)
 		return
-	# Slide to the next weaker sector; after two failures, the weakest anywhere.
-	var to := _slide_target(from, int(sq["pivots"]) >= 3)
-	var moved := 0
+	# Twice beaten: no more feeling about, straight at the weakest side.
+	if int(sq["pivots"]) >= 3:
+		var to := _sorted_sectors()[0]
+		_strike(k, to, "%s Enough: they throw everything at your %s." % [_why(cause, side), sim._side(_stage_cell(to))])
+		return
+	# Scouts already out for another squad: wait on the same verdict.
+	for m: int in range(squads.size()):
+		if m != k and squads[m]["state"] == "scouting":
+			sq["state"] = "scouting"
+			sq["scouts"] = squads[m]["scouts"]
+			sq["scout_until"] = squads[m]["scout_until"]
+			sq["gathered"] = 0
+			_aim(sq, int(squads[int(squads[m]["scouts"][0])]["sector"]) if not squads[m]["scouts"].is_empty() else from)
+			for i: int in range(sim.n):
+				if sim.group[i] == k:
+					sim.holding[i] = 3
+			sim.hive.note("scout", k, from_cell, 0)
+			return
+	# Scouts run to other sides while the rest pull out of range, a few steps.
+	var targets := _scout_targets(from)
+	var sent: Array[int] = []
+	var free: Array[int] = []
+	for i: int in range(sim.n):
+		if sim.group[i] == k and not sim.fleeing[i] and sim.boss[i] == 0:
+			free.append(i)
+	for to: int in targets:
+		var party := _new_squad("scout", -1, 0, "arrive")
+		party["parent"] = k
+		party["speed"] = SCOUT_MARCH
+		squads.append(party)
+		var j := squads.size() - 1
+		_aim(party, to)
+		party["state"] = "assault"
+		party["since"] = sim._night_time + 999.0   # counts from when it gets there
+		var n := 0
+		while n < SCOUTS_EACH and not free.is_empty():
+			var i: int = free.pop_back()
+			sim.group[i] = j
+			sim.holding[i] = 3
+			sim.courage[i] = maxf(sim.courage[i], 0.8)
+			n += 1
+		if n < SCOUTS_EACH and _reserve > 0:
+			var extra := mini(_reserve, SCOUTS_EACH - n)
+			_reserve -= extra
+			_release(party, extra, [1.0, 0.0, 0.0, 0.0, 0.0])
+			party["planned"] = extra
+		party["spawned"] = n
+		sent.append(j)
+	sq["state"] = "scouting"
+	sq["scouts"] = sent
+	sq["scout_until"] = sim._night_time + SCOUT_VERDICT
+	sq["gathered"] = 0
+	# The rest head round (out of range) for the likelier side meanwhile, so
+	# the strike is a short dash whichever side the scouts pick.
+	_aim(sq, targets[0] if not targets.is_empty() else from)
+	for i: int in free:
+		sim.holding[i] = 3
+		sim.courage[i] = maxf(sim.courage[i], 0.75)
+		if sim.fleeing[i]:
+			sim._set_fleeing(i, false)
+			sim.flee_t[i] = 0.0
+	var names: Array[String] = []
+	for to: int in targets:
+		names.append(sim._side(_stage_cell(to)))
+	sim.messages.append("%s Scouts run to feel out your %s." % [_why(cause, side), " and ".join(names)])
+	sim.events.append(["roar", at])
+	sim.hive.note("scout", k, from_cell, sent.size())
+	for j: int in sent:
+		sim.hive.note("scout", j, from_cell, 0, squads[j]["cell"])
+
+
+## The verdict on a squad's scouts: strike where they bled least, once each
+## has had a look, or when time is up.
+func _scout_verdict(k: int) -> void:
+	var sim: HordeSim = _sim_ref.get_ref()
+	var sq := squads[k]
+	var now := sim._night_time
+	var best := -1
+	var best_score := INF
+	var unseen := -1
+	var all_looked := true
+	for j: int in sq.get("scouts", []):
+		var party := squads[j]
+		var sent := maxf(1.0, float(int(party["spawned"]) + int(party["planned"])))
+		var looked := now - float(party.get("since", 0.0)) >= SCOUT_LOOK
+		var spent: bool = float(party["lost"]) >= sent or party["state"] == "spent"
+		if not looked and not spent:
+			all_looked = false
+			if unseen < 0:
+				unseen = j
+			continue
+		var score := float(party["lost"]) / sent - (0.4 if int(party["best_d"]) <= CLOSE + 4 else 0.0)
+		if score < best_score:
+			best_score = score
+			best = j
+	if not all_looked and now < float(sq["scout_until"]):
+		return
+	var to := _sorted_sectors()[0]
+	var say := "Their scouts bled everywhere. They hit your %s anyway."
+	if best >= 0 and best_score < 0.6:
+		to = int(squads[best]["sector"])
+		say = "Their scouts found your %s thin: they strike there!"
+	elif unseen >= 0:
+		to = int(squads[unseen]["sector"])
+		say = "Their scouts are still out. They gamble on your %s!"
+	var side := sim._side(_stage_cell(to))
+	# Every squad waiting on these scouts goes together.
+	var first := true
+	for m: int in range(squads.size()):
+		if squads[m]["state"] == "scouting" and squads[m].get("scouts", []) == sq.get("scouts", []):
+			_strike(m, to, say % side if first else "")
+			first = false
+
+
+## Squad k (what's left of it, at a run) and a share of the reserve hit sector
+## `to` now.
+func _strike(k: int, to: int, say: String) -> void:
+	var sim: HordeSim = _sim_ref.get_ref()
+	var sq := squads[k]
+	var from_cell: Vector2i = sq["cell"]
 	_aim(sq, to)
-	sq["state"] = "assault"     # they attack again as they arrive, no waiting
+	sq["state"] = "assault"     # they attack as they arrive, no waiting
 	sq["since"] = sim._night_time
 	sq["progress"] = []
+	sq["speed"] = STRIKE_MARCH
+	sq["cd"] = PIVOT_COOLDOWN
+	var moved := 0
 	for i: int in range(sim.n):
-		if sim.group[i] == k and (sim.holding[i] == 2 or sim.holding[i] == 1):
-			sim.holding[i] = 3
+		if sim.group[i] == k:
+			if sim.holding[i] != 2 or sim.dist[sim.grid.index_of(_cell_of(sim.pos[i]))] > CLOSE:
+				sim.holding[i] = 3
 			if sim.fleeing[i]:
 				sim._set_fleeing(i, false)
 				sim.flee_t[i] = 0.0
-			sim.courage[i] = maxf(sim.courage[i], 0.75)
+			sim.courage[i] = maxf(sim.courage[i], 0.8)
 			moved += 1
-		elif sim.group[i] == k and sim.holding[i] == 3:
-			moved += 1
-	var to_side := sim._side(sq["cell"])
-	var why := "Your %s wall holds them." % side if cause == "walls" else "Your %s %s are shredding them." % [side, cause]
-	if to_side == side:
-		sim.messages.append(why + " They shift along to try again.")
-	else:
-		sim.messages.append(why + " They slide %s." % to_side)
-	sim.events.append(["roar", at])
+	if _reserve > 0:
+		var count := mini(_reserve, maxi(30, moved))
+		_reserve -= count
+		_release(sq, count)
+		moved += count
+	if say != "":
+		sim.messages.append(say)
 	sim.hive.note("pivot", k, from_cell, moved, sq["cell"])
+
+
+func _why(cause: String, side: String) -> String:
+	return "Your %s wall holds them." % side if cause == "walls" else "Your %s %s are shredding them." % [side, cause]
+
+
+## Where to send scouts from failed sector `from`: the cheapest way in not
+## next to it, and the cheapest well round from both.
+func _scout_targets(from: int) -> Array[int]:
+	var out: Array[int] = []
+	for k: int in _sorted_sectors():
+		var gap := absi(posmod(k - from + 6, SECTORS) - 6)
+		if gap <= 1:
+			continue
+		var ok := true
+		for o: int in out:
+			if absi(posmod(k - o + 6, SECTORS) - 6) < 3:
+				ok = false
+		if ok:
+			out.append(k)
+		if out.size() == 2:
+			break
+	return out
+
+
+func _cell_of(p: Vector2) -> Vector2i:
+	return Vector2i(clampi(roundi(p.x), 0, HordeSim.MAP_W - 1), clampi(roundi(p.y), 0, HordeSim.MAP_H - 1))
 
 
 ## Whatever is left storms the weakest sector, all at once.
@@ -563,16 +736,13 @@ func _storm() -> void:
 ## beacon through what the swarm knows (danger, walls), plus tonight's failures.
 func _score_sectors() -> void:
 	var sim: HordeSim = _sim_ref.get_ref()
-	_into = sim.planner.costs_to_goal(sim.planner.enter_costs(HordeSim.FIELD_BREAK_MULT[0] * HordeSim.BREAK_COST, 3.0))
+	var enter: PackedFloat32Array = sim.planner.enter_costs(HordeSim.BREAK_COST * LANE_BREAK, 3.0)
 	sector_cost.resize(SECTORS)
 	if _fails.size() != SECTORS:
 		_fails.resize(SECTORS)
 		_fails.fill(0)
 	for k: int in range(SECTORS):
-		var c := _ring_cell(k)
-		var cost := INF if c.x < 0 else _into[sim.grid.index_of(c)]
-		if is_inf(cost):
-			cost = 1e6
+		var cost := 1e6 if _ring_cell(k).x < 0 else _ray_cost(k, enter)
 		sector_cost[k] = cost + FAIL_COST * _fails[k]
 
 
@@ -688,6 +858,71 @@ func _stage_cell(k: int) -> Vector2i:
 		if not hit and r >= RING * 0.8:
 			return c
 	return last if last.x >= 0 else sim.beacon
+
+
+## Sector k's lane: route costs to the beacon for a squad attacking from that
+## side. Walls in the lane get broken (at the brutes' rate) rather than walked
+## round, and straying out of the lane costs, so a squad comes straight in on
+## its side instead of circling the base under the guns to some far gap.
+func lane(k: int) -> PackedFloat32Array:
+	if _lanes.has(k):
+		return _lanes[k]
+	var sim: HordeSim = _sim_ref.get_ref()
+	var enter: PackedFloat32Array = sim.planner.enter_costs(HordeSim.BREAK_COST * LANE_BREAK, 0.0)
+	var b := Vector2(sim.beacon)
+	var bearing := _angle(k)
+	var r := RING * 1.6
+	var w := HordeSim.MAP_W
+	for y: int in range(maxi(0, int(b.y - r)), mini(HordeSim.MAP_H, int(b.y + r) + 1)):
+		for x: int in range(maxi(0, int(b.x - r)), mini(w, int(b.x + r) + 1)):
+			var off := Vector2(x, y) - b
+			var d := off.length()
+			if d > r or d < 2.0:
+				continue
+			var dev := absf(angle_difference(off.angle(), bearing)) - LANE_WIDTH
+			if dev > 0.0:
+				enter[x + y * w] += LANE_SIDE_COST * (1.0 + dev) * (1.0 - d / r * 0.5)
+	var costs: PackedFloat32Array = sim.planner.costs_to_goal(enter)
+	_lanes[k] = costs
+	return costs
+
+
+## Lanes are rebuilt once what stands on the map has changed.
+func _refresh_lanes() -> void:
+	var sim: HordeSim = _sim_ref.get_ref()
+	var built := sim.structures.size()
+	if built == _lanes_built:
+		return
+	_lanes_built = built
+	_lanes.clear()
+	for sq: Dictionary in squads:
+		if int(sq["sector"]) >= 0 and sq["state"] != "spent":
+			sq["lane"] = lane(int(sq["sector"]))
+
+
+## What it costs to come straight in on sector k's side: the cheapest of three
+## rays across its lane, through danger it knows and walls it would break.
+func _ray_cost(k: int, enter: PackedFloat32Array) -> float:
+	var sim: HordeSim = _sim_ref.get_ref()
+	var b := Vector2(sim.beacon)
+	var best := INF
+	for da: float in [-0.25, 0.0, 0.25]:
+		var dir := Vector2.from_angle(_angle(k) + da)
+		var total := 0.0
+		var last := -1
+		var t := RING
+		while t > 1.5:
+			var c := Vector2i((b + dir * t).round())
+			t -= 0.5
+			if not sim.grid.in_bounds(c):
+				continue
+			var i := sim.grid.index_of(c)
+			if i == last:
+				continue
+			last = i
+			total += enter[i] if sim.dist[i] >= 0 or sim.occupied(c) else 50.0
+		best = minf(best, total)
+	return best
 
 
 ## Route costs to `stage` that keep out of the guns and round the outside of

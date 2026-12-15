@@ -978,14 +978,16 @@ func _draw_fx() -> void:
 		for m: Dictionary in sim.hive.log:
 			var age: float = sim._night_time - float(m["t"])
 			var to: Vector2i = m["to"]
-			if m["what"] != "pivot" or age > 3.0 or to.x < 0:
+			var scouting: bool = m["what"] == "scout"
+			if (m["what"] != "pivot" and not scouting) or age > 3.0 or to.x < 0:
 				continue
 			var fade := 1.0 - age / 3.0
 			var a := Vector2(m["cell"]) * TILE + Vector2(8, 8)
 			var b := Vector2(to) * TILE + Vector2(8, 8)
 			var tip := a.lerp(b, minf(1.0, 0.35 + age * 0.4))
-			var col := Color(1.0, 0.55, 0.2, 0.85 * fade)
-			_fx.draw_line(a, tip, col, 3.0)
+			# Scouts: a thin pale arrow; the strike: a thick orange one.
+			var col := Color(1.0, 0.9, 0.6, 0.7 * fade) if scouting else Color(1.0, 0.55, 0.2, 0.85 * fade)
+			_fx.draw_line(a, tip, col, 1.5 if scouting else 3.0)
 			var dir := (b - a).normalized()
 			_fx.draw_colored_polygon(PackedVector2Array([tip + dir * 9.0, tip - dir * 3.0 + dir.orthogonal() * 7.0, tip - dir * 3.0 - dir.orthogonal() * 7.0]), col)
 	# Caches and stranded survivors, by day and night.

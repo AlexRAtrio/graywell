@@ -1759,25 +1759,33 @@ func _step(from: int, to: int, dt: float) -> void:
 			if fleeing[i]:
 				_set_fleeing(i, false)   # an orderly march, not a rout
 				flee_t[i] = 0.0
-			speed = SPEED * _wx_speed * pace[i] * HiveDirector.MARCH_SPEED
+			speed = SPEED * _wx_speed * pace[i] * HiveDirector.MARCH_SPEED * float(bands[group[i]]["speed"])
 			var fc: PackedFloat32Array = bands[group[i]]["route"]
 			var here_i := cx + cy * w
 			if fc.size() != w * MAP_H or fc[here_i] < HiveDirector.ARRIVED or is_inf(fc[here_i]):
 				holding[i] = 2 if hive.director.arrived(group[i]) else 1
 			else:
-				var best_j := -1
-				for oy: int in range(-1, 2):
-					for ox: int in range(-1, 2):
-						var nx := cx + ox
-						var ny := cy + oy
-						if (ox != 0 or oy != 0) and nx >= 0 and ny >= 0 and nx < w and ny < MAP_H:
-							var j := nx + ny * w
-							if fc[j] < fc[here_i] and (best_j < 0 or fc[j] < fc[best_j]):
-								best_j = j
+				var best_j := _downhill(fc, cx, cy)
 				if best_j >= 0:
 					dir = (Vector2(best_j % w, best_j / w) - p).normalized()
 				else:
 					holding[i] = 2 if hive.director.arrived(group[i]) else 1   # as near as it gets
+		elif holding[i] == 2 and group[i] < bands.size() and not fleeing[i] and boss[i] == 0:
+			# Attacking: down the squad's own lane, through what stands in it.
+			var lc: PackedFloat32Array = bands[group[i]]["lane"]
+			if lc.size() == w * MAP_H and not is_inf(lc[cx + cy * w]):
+				var best_j := _downhill(lc, cx, cy)
+				if best_j >= 0:
+					var lane_dir := (Vector2(best_j % w, best_j / w) - p).normalized()
+					var ahead := Vector2i(cx, cy) + Vector2i(lane_dir.round())
+					if occupied(ahead) and p.distance_squared_to(Vector2(ahead)) < 1.0:
+						if t == 4:
+							_sapper_blast(Vector2(ahead))
+							_kill(i, Vector2.ZERO, 2.0)
+							continue
+						_damage_structure(ahead, TYPE_DPS[t] * dt)
+						speed = 0.0
+					dir = lane_dir
 		elif holding[i] == 1 and not fleeing[i]:
 			speed *= 0.15   # milling about at the staging point
 			dir = Vector2.from_angle(_rng.randf() * TAU)
@@ -1910,6 +1918,22 @@ func _refresh_pv() -> void:
 
 func _act_field(t: int, a: int) -> int:
 	return TYPE_FIELD[t] * BAND_DANGER_WEIGHT.size() + int(ACT_FIELD[a])
+
+
+## The neighbour of (cx, cy) lowest on costs fc, if lower than here; else -1.
+func _downhill(fc: PackedFloat32Array, cx: int, cy: int) -> int:
+	var w := MAP_W
+	var here := fc[cx + cy * w]
+	var best_j := -1
+	for oy: int in range(-1, 2):
+		for ox: int in range(-1, 2):
+			var nx := cx + ox
+			var ny := cy + oy
+			if (ox != 0 or oy != 0) and nx >= 0 and ny >= 0 and nx < w and ny < MAP_H:
+				var j := nx + ny * w
+				if fc[j] < here and (best_j < 0 or fc[j] < fc[best_j]):
+					best_j = j
+	return best_j
 
 
 ## Holding back: the darkest, safest cell next to it (or stay).

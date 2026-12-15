@@ -108,6 +108,7 @@ func _new_game(seed: int = -1) -> void:
 	map.call(MAPS[map_index]["gen"], Sim.MAP_W, Sim.MAP_H, int(MAPS[map_index]["seed"]))
 	sim = Sim.new()
 	_sim_seed = seed if seed >= 0 else _rng.randi()
+	sim.solid_walls = bool(Profile.setting("solid_walls"))
 	sim.setup(map.grid, map.beacon, _sim_seed, map.water_cells, map.bridge_cells)
 	_speed = int(Profile.setting("speed"))
 	_paused = false
@@ -270,7 +271,8 @@ func _process(delta: float) -> void:
 		for _r: int in range(_speed):
 			sim._night_frame(delta)
 			_update_corpses(delta)
-	sim._move_keeper(delta)
+	if not hud.blocking() and not (_paused and sim.phase == "night"):
+		sim._move_keeper(delta)
 	_drain_sim()
 	if _shake > 0.0:
 		camera.offset = Vector2(randf_range(-1, 1), randf_range(-1, 1)) * _shake
@@ -840,8 +842,12 @@ func _draw_upgrade_look(kind: String, c: Vector2i, gp: Vector2) -> void:
 				_fx.draw_rect(Rect2(gp + Vector2(-6 + k * 4, 5), Vector2(3, 2)), Color("#8f969e"))
 
 
-func _building(k: int, c: Vector2i) -> void:
-	_fx.draw_texture_rect_region(_buildings, Rect2(Vector2(c) * TILE + Vector2(-2, -4), Vector2(20, 20)), BuildingAtlas.region(k))
+## A building sprite on cell c; big machines (scale 2) spill over the
+## cells round them, standing on their own.
+func _building(k: int, c: Vector2i, scale: int = 1) -> void:
+	var sz := 20.0 * scale
+	var at := Vector2(c) * TILE + Vector2(8, 8) - Vector2(sz / 2.0, sz / 2.0 + 2.0 * scale)
+	_fx.draw_texture_rect_region(_buildings, Rect2(at, Vector2(sz, sz)), BuildingAtlas.region(k))
 
 
 func _draw_fx() -> void:
@@ -905,10 +911,10 @@ func _draw_fx() -> void:
 		var kind: String = sim.structures[c]["kind"]
 		var gp := Vector2(c) * TILE + Vector2(8, 8)
 		if kind == "generator":
-			_building(BuildingAtlas.GENERATOR, c)
+			_building(BuildingAtlas.GENERATOR, c, 2)
 			# A puff of exhaust now and then.
 			var ph := fmod(map.time * 0.7 + c.x * 0.37, 1.0)
-			_fx.draw_circle(gp + Vector2(5, -13 - ph * 8.0), 1.5 + ph * 2.0, Color(0.4, 0.4, 0.4, 0.4 * (1.0 - ph)))
+			_fx.draw_circle(gp + Vector2(10, -26 - ph * 10.0), 2.0 + ph * 3.0, Color(0.4, 0.4, 0.4, 0.4 * (1.0 - ph)))
 		if Sim.POWER_USE.has(kind) and not sim.is_powered(c):
 			_fx.draw_string(ThemeDB.fallback_font, gp + Vector2(-3, -9), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#ff5a3a"))
 		if sim.manned.has(c):
@@ -959,15 +965,17 @@ func _draw_fx() -> void:
 		if sim.phase == "day":
 			_fx.draw_arc(p, float(Sim.BUILD["catapult"]["range"]) * TILE, 0.0, TAU, 96, Color(0.35, 0.2, 0.1, 0.25), 1.0)
 		# A timber frame with a throwing arm that snaps forward when it fires.
-		_building(BuildingAtlas.CATAPULT, cat["cell"])
+		_building(BuildingAtlas.CATAPULT, cat["cell"], 2)
 		var aim: float = cat.get("aim", -PI / 2.0)
-		var arm_len := 4.0 + 7.0 * float(cat["arm"])
+		var arm_len := 8.0 + 14.0 * float(cat["arm"])
 		var arm_dir := Vector2.from_angle(aim + PI * (1.0 - float(cat["arm"])) * 0.6)
-		_fx.draw_line(p, p + arm_dir * arm_len, INK, 4.0)
-		_fx.draw_line(p, p + arm_dir * (arm_len - 1.0), Color("#b0844f"), 2.0)
+		_fx.draw_line(p, p + arm_dir * arm_len, INK, 6.0)
+		_fx.draw_line(p, p + arm_dir * (arm_len - 1.5), Color("#b0844f"), 3.5)
+		_fx.draw_line(p + arm_dir.orthogonal() * 1.0, p + arm_dir.orthogonal() * 1.0 + arm_dir * (arm_len - 2.0), Color("#d0a46a"), 1.0)
 		if float(cat["cooldown"]) < 0.8:
-			_fx.draw_circle(p - arm_dir * 3.0, 2.5, INK)
-			_fx.draw_circle(p - arm_dir * 3.0, 1.6, Color("#8f8a82"))
+			_fx.draw_circle(p - arm_dir * 6.0, 4.5, INK)
+			_fx.draw_circle(p - arm_dir * 6.0, 3.4, Color("#8f8a82"))
+			_fx.draw_circle(p - arm_dir * 6.0 + Vector2(-1, -1), 1.2, Color("#b8b2a8"))
 	for bo: Dictionary in sim._boulders:
 		var f := float(bo["t"]) / float(bo["dur"])
 		var gp: Vector2 = Vector2(bo["from"]).lerp(bo["to"], f) * TILE + Vector2(8, 8)

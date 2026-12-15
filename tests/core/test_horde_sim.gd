@@ -461,3 +461,42 @@ func test_keeper_upgrades() -> void:
 	assert_float(sim.keeper_hp).is_equal_approx(sim.keeper_max_hp(), 0.01)
 	assert_float(float(sim.keeper["range"])).is_greater(range0)
 	assert_float(sim.gunner_rate()).is_greater(HordeSim.GUNNER_RATE)
+
+
+func test_solid_walls_block_the_guns_sight() -> void:
+	var sim := _sim()
+	sim.solid_walls = true
+	sim.scrap = 1000.0
+	var gun := Vector2i(30, 10)
+	sim._place("turret", gun)
+	assert_bool(sim._sight(gun, Vector2(36, 10))).is_true()
+	sim._place("wall", Vector2i(33, 10))
+	assert_bool(sim._sight(gun, Vector2(36, 10))).is_false()
+	assert_bool(sim._sight(gun, Vector2(30, 16))).is_true()
+	assert_float(float(sim.structures[Vector2i(33, 10)]["max_hp"])).is_equal(float(HordeSim.BUILD["wall"]["hp"]) * HordeSim.SOLID_WALL_HP)
+	sim.solid_walls = false
+	assert_bool(sim._sight(gun, Vector2(36, 10))).is_true()
+
+
+func test_a_massacre_makes_the_band_pull_back_and_come_again() -> void:
+	var sim := _sim()
+	sim.night = 2
+	sim._start_night()
+	for k: int in range(40):
+		sim._add_raider(Vector2(sim.spawn_points[0]))
+		sim.group[sim.n - 1] = 0
+	var b: Dictionary = sim.bands[0]
+	b["recent"] = HordeSim.REGROUP_LOSS + 1.0
+	sim._update_bands(0.1)
+	assert_float(float(b["regroup"])).is_greater(0.0)
+	var back := 0
+	for i: int in range(sim.n):
+		if sim.holding[i] == 3:
+			back += 1
+	assert_int(back).is_greater_equal(40)
+	sim._update_bands(HordeSim.REGROUP_SECONDS)
+	var again := 0
+	for i: int in range(sim.n):
+		if sim.holding[i] == 2:
+			again += 1
+	assert_int(again).is_greater_equal(40)

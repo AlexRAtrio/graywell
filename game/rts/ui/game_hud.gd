@@ -1129,20 +1129,22 @@ func _build_menu() -> PanelContainer:
 			refresh())
 		sp.add_child(b)
 	_menu_settings.add_child(sp)
-	for spec: Array in [["shake", "Screen shake"], ["tips", "Tips"]]:
+	for spec: Array in [["shake", "Screen shake"], ["tips", "Tips"], ["solid_walls", "Solid walls*"]]:
 		var row := HBoxContainer.new()
 		row.add_child(_fixed_label(spec[1], 78))
 		var b := Button.new()
 		b.toggle_mode = true
 		b.focus_mode = Control.FOCUS_NONE
 		b.custom_minimum_size = Vector2(36, 0)
-		b.button_pressed = bool(Profile.setting("shake")) if spec[0] == "shake" else coach.enabled
+		b.button_pressed = coach.enabled if spec[0] == "tips" else bool(Profile.setting(spec[0]))
+		if spec[0] == "solid_walls":
+			b.tooltip_text = "Trial rule: walls are 3x tougher but guns can't shoot across them. Takes effect on a new game."
 		b.text = "On" if b.button_pressed else "Off"
 		var key: String = spec[0]
 		b.toggled.connect(func(on: bool) -> void:
 			b.text = "On" if on else "Off"
-			if key == "shake":
-				Profile.set_setting("shake", on)
+			if key != "tips":
+				Profile.set_setting(key, on)
 			elif on:
 				coach.reset()
 			else:
@@ -1301,7 +1303,7 @@ func _hint_text() -> String:
 
 const MANUAL := {
 	"The goal": "A rescue ship lands after the [b]eighth night[/b], guided by your beacon. Each night the swarm walks in from the map edges and heads for the beacon. Every alien that touches it takes 1 of its 100 HP; at 0 you lose.\n\nBy day time is stopped: build, scavenge and buy upgrades, then start the night (Enter).\n\n[b]Saving:[/b] each dawn saves itself; Esc opens the menu to save, load or go back to this dawn. [b]Endless:[/b] after the landing you can keep going. The nights grow and an overlord comes every other night. Score is kills plus 500 a night held.",
-	"Building": "Pick a tool from the bar (keys 1-0) and left-click the map. Hold and drag to build a line.\n\n[b]Wall[/b] (2): blocks the way. The swarm walks round, or breaks through if the detour is long.\n[b]Gun pit[/b] (40): shoots anything in its circle.\n[b]Catapult[/b] (60): lobs a boulder into the thickest crowd far away; can't hit close.\n[b]MG bunker[/b] (70): a hail of fire at short range. Needs power.\n[b]Floodlight[/b] (40): lights the ground. Guns always hit in its light, and aliens in it keep getting frightened. Needs power.\n[b]Mine[/b] (15): hidden, blows up the first alien on it.\n[b]Generator[/b] (60): +6 power.\n[b]Repair[/b] and [b]Sell[/b]: fix a damaged building, or get scrap back.\n\nThe [color=#ff9a80]red line[/color] shows the route tonight's swarm will take. It bends as you build: lead it past your guns.",
+	"Building": "Pick a tool from the bar (keys 1-0) and left-click the map. Hold and drag to build a line.\n\n[b]Wall[/b] (2): blocks the way. The swarm walks round, or breaks through if the detour is long.\n[b]Gun pit[/b] (40): shoots anything in its circle.\n[b]Catapult[/b] (60): lobs a boulder into the thickest crowd far away; can't hit close.\n[b]MG bunker[/b] (70): a hail of fire at short range. Needs power.\n[b]Floodlight[/b] (40): lights the ground. Guns always hit in its light, and aliens in it keep getting frightened. Needs power.\n[b]Mine[/b] (15): hidden, blows up the first alien on it.\n[b]Generator[/b] (60): +6 power.\n[b]Repair[/b] and [b]Sell[/b]: fix a damaged building, or get scrap back.\n\nThe [color=#ff9a80]red line[/color] shows the route tonight's swarm will take. It bends as you build: lead it past your guns.\n\n[b]Solid walls[/b] (trial rule, on by default, in Settings): walls are 3x tougher, but guns and the keeper can't shoot across them. Catapults lob over.",
 	"Power": "The beacon gives 4 power, each generator 6. Floodlights and MG bunkers use 2 each. When you use more than you have, the ones furthest from the beacon go dark (red ! over them) and do nothing. Spitters go for generators first.",
 	"Light and aim": "In the dark your guns hit about 7 shots in 10. Inside a floodlight, a flare or the beacon's glow they hit every time. Catapults lob into a flare's glow before anywhere else, so a flare is how you say [i]shoot here[/i].",
 	"Keeper and crew": "Your keeper (blue) shoots on their own. Right-click to walk them somewhere. At night, keys 1-3 choose an ability and left-click uses it:\n[b]Flare[/b]: lights an area and frightens everyone in it.\n[b]Charge[/b]: a dash that bowls aliens over.\n[b]Fix[/b]: repairs buildings round the keeper.\nIf the keeper's health runs out they go down for 8 s.\n\n[b]The day[/b] has 12 hours of daylight. Building is free, but walking uses daylight (the keeper is quick by day). Out on the map: crates of scrap (noisy: more aliens that night), stranded survivors (blue, waving), a [b]wreck[/b] (2 h to salvage: a free upgrade) and from day 2 [b]nests[/b] (2 h to burn: 15% fewer aliens tonight). Each dawn brings an event with a choice.\n[b]Crew:[/b] each survivor is crew. Each has a name. The Crew tool (0) on a gun or catapult posts one there: it fires 60% faster, but they die if it falls. On a crate, wreck or nest it sends one out instead: no daylight used, but they may not come back (the risk shows by the cursor). Spare crew repair at night.",

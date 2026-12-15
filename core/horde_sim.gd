@@ -56,14 +56,15 @@ const RALLY_AT := 0.6
 const TYPE_WEIGHT := [0.84, 0.07, 0.05, 0.02, 0.02]
 const TYPE_FEAR := [1.0, 0.4, 1.2, 0.3, 0.8]
 const TYPE_HP := [1, 5, 1, 3, 2]
-const TYPE_SCRAP := [0.15, 0.8, 0.4, 1.5, 0.7]
+const TYPE_SCRAP := [0.1, 0.5, 0.25, 0.9, 0.45]
 const SNIPER_RANGE := 5.0
 const SNIPER_DAMAGE := 4.0
 const SNIPER_CHANCE := 0.08      # per sim step: chance a sniper takes a shot
 const OFFICER_CALM := 0.6        # share of the shock an officer cancels round him
 const SAPPER_DAMAGE := 70.0
 const SAPPER_RADIUS := 1.6
-const DAWN_SCRAP := 80         # paid at dawn, plus 30 per night survived
+const DAWN_SCRAP := 60         # paid at dawn, plus DAWN_SCRAP_PER_NIGHT per night survived
+const DAWN_SCRAP_PER_NIGHT := 20
 const TYPE_FIELD := [0, 1, 0, 0, 2]
 const FIELD_BREAK_MULT := [1.0, 0.25, 0.03]
 const TYPE_DPS := [1.0, 4.0, 0.5, 1.0, 0.0]
@@ -144,7 +145,7 @@ const POWER_USE := {"light": 2, "mg": 2}
 # noise draws NOISE_PER_CACHE more of the wave that night per cache.
 const CACHES_PER_DAY := 4
 const CACHE_SCRAP_MIN := 30
-const CACHE_SCRAP_PER_TILE := 2.0
+const CACHE_SCRAP_PER_TILE := 1.5
 const NOISE_PER_CACHE := 0.08
 # Survivors stranded on the map; the keeper rescues them by walking up to them.
 const SURVIVORS_PER_DAY := 1
@@ -259,6 +260,13 @@ const STAGE_MARGIN := 4.0       # tiles outside the defences' reach
 const STAGE_RADIUS := 5.0       # how far from the staging point they gather
 const RUSH_SIZE := 25           # gathered aliens that trigger a charge
 const RUSH_SHARE := 0.15        # ...or this share of the warband's night
+# Regrouping: a warband that loses REGROUP_LOSS in a few seconds (a killbox)
+# pulls back for REGROUP_BACK s out of reach, waits, and comes again together
+# after REGROUP_SECONDS, by whatever way the danger it saw now favours.
+const REGROUP_LOSS := 35.0
+const REGROUP_SECONDS := 16.0
+const REGROUP_BACK := 6.0
+const REGROUP_COOLDOWN := 40.0
 const RUSH_WAIT := 8.0          # seconds after the first arrives before charging anyway
 # Exploit: spawning shifts toward the warbands that are losing fewest.
 const SHIFT_EVERY := 6.0
@@ -337,6 +345,11 @@ var _roar_t := 0.0
 var roars := 0
 var misses := 0
 var endless := false               # keep going after the ship lands
+# Trial rule: walls are much tougher but block line of sight, so guns and
+# the keeper can't shoot across them (catapults lob over).
+var solid_walls := false
+const SOLID_WALL_HP := 3.0
+var _wallm := PackedByteArray()          # per cell: 1 where a wall stands
 var ability_fx: Array[Dictionary] = []  # {kind, a, b}: drained by the game to animate
 var _warlord_sent := false        # per raider: caution score + 5 (0..10)
 var _replan_next := 0
@@ -470,6 +483,8 @@ func setup(p_grid: TileGrid, p_beacon: Vector2i, seed: int, p_water: Array[Vecto
 	_splats.clear()
 	planner = null
 	_alloc()
+	_wallm = PackedByteArray()
+	_wallm.resize(MAP_W * MAP_H)
 	for off: Vector2i in [Vector2i(-3, 0), Vector2i(3, 0)]:
 		_place("turret", beacon + off, true)
 	keeper = {"pos": Vector2(beacon + Vector2i(0, 2)), "range": 8.0, "rate": 4.0, "cooldown": 0.0, "target": -1, "best": 1e9}
@@ -532,7 +547,7 @@ func go_endless() -> void:
 	if phase != "won":
 		return
 	endless = true
-	var pay := DAWN_SCRAP + 30 * night
+	var pay := DAWN_SCRAP + DAWN_SCRAP_PER_NIGHT * night
 	scrap += pay
 	night += 1
 	phase = "day"
@@ -563,7 +578,7 @@ func save_state() -> Dictionary:
 		"temper": _temper.duplicate(), "rng": _rng.state,
 		"known": planner.known, "witnessed": planner.witnessed,
 		"day_hours": day_hours, "sites": sites.duplicate(true), "expeditions": expeditions.duplicate(true),
-		"event": event, "nests_burned": nests_burned,
+		"event": event, "nests_burned": nests_burned, "solid_walls": solid_walls,
 	}
 
 
@@ -581,6 +596,7 @@ func load_state(d: Dictionary) -> void:
 	kills = int(d["kills"])
 	routs = int(d["routs"])
 	endless = bool(d["endless"])
+	solid_walls = bool(d.get("solid_walls", solid_walls))
 	for e: Array in d["structures"]:
 		_place(e[1], e[0], true)
 		if structures.has(e[0]):
@@ -1028,7 +1044,23 @@ func upgrade_cost(what: String) -> int:
 
 
 func _wall_hp() -> float:
-	return float(BUILD["wall"]["hp"]) * (1.0 + 0.5 * upgrades["walls"])
+	return float(BUILD["wall"]["hp"]) * (1.0 + 0.5 * upgrades["walls"]) * (SOLID_WALL_HP if solid_walls else 1.0)
+
+
+## Line of sight from a gun's cell to p: with solid walls, no wall cell on
+## the way (half-tile steps).
+func _sight(from: Vector2i, p: Vector2) -> bool:
+	if not solid_walls:
+		return true
+	var a := Vector2(from)
+	var steps := ceili(a.distance_to(p) * 2.0)
+	var end := Vector2i(p.round())
+	for k: int in range(1, steps):
+		var q := a.lerp(p, float(k) / steps)
+		var c := Vector2i(roundi(q.x), roundi(q.y))
+		if c != from and c != end and grid.in_bounds(c) and _wallm[grid.index_of(c)] == 1:
+			return false
+	return true
 
 
 func wx(key: String) -> float:
@@ -1243,6 +1275,7 @@ func _place(what: String, c: Vector2i, free: bool = false) -> void:
 	grid.set_terrain(c, TileGrid.Terrain.WALL)
 	structures[c] = {"kind": what, "hp": spec["hp"], "max_hp": spec["hp"]}
 	if what == "wall":
+		_wallm[grid.index_of(c)] = 1
 		structures[c]["hp"] = _wall_hp()
 		structures[c]["max_hp"] = _wall_hp()
 	if what == "turret" or what == "mg":
@@ -1299,6 +1332,7 @@ func _remove_structure(c: Vector2i) -> void:
 func _remove_structure_only(c: Vector2i) -> void:
 	var was: String = structures[c]["kind"] if structures.has(c) else ""
 	structures.erase(c)
+	_wallm[grid.index_of(c)] = 0
 	grid.set_terrain(c, TileGrid.Terrain.OPEN)
 	for t: Dictionary in turrets.duplicate():
 		if t["cell"] == c:
@@ -1390,7 +1424,7 @@ func _end_night() -> void:
 		phase = "won"
 		messages.append("The ship has landed! You held all %d nights." % NIGHTS)
 	else:
-		var pay := DAWN_SCRAP + 30 * night
+		var pay := DAWN_SCRAP + DAWN_SCRAP_PER_NIGHT * night
 		scrap += pay
 		night += 1
 		phase = "day"
@@ -1663,7 +1697,14 @@ func _step(from: int, to: int, dt: float) -> void:
 				if (dist[cx + cy * w] >= 0 and dist[cx + cy * w] <= SCOUT_TURN_BACK) or _night_time - born[i] > 45.0:
 					scout[i] = 2
 		# Massing: wait at the warband's staging point until it charges.
-		if holding[i] != 2 and not fleeing[i] and scout[i] == 0 and fury[i] <= 0.0 and boss[i] == 0 and group[i] < bands.size():
+		if holding[i] == 3 and not fleeing[i] and group[i] < bands.size():
+			# Regrouping: back out of reach, then mill about until the band goes again.
+			if float(bands[group[i]]["regroup"]) > REGROUP_SECONDS - REGROUP_BACK:
+				dir = flee_field[cx + cy * w]
+			else:
+				speed *= 0.15
+				dir = Vector2.from_angle(_rng.randf() * TAU)
+		elif holding[i] < 2 and not fleeing[i] and scout[i] == 0 and fury[i] <= 0.0 and boss[i] == 0 and group[i] < bands.size():
 			var st_d: int = bands[group[i]]["stage"]
 			var here := dist[cx + cy * w]
 			# Only at the staging point itself: anyone who came another way
@@ -1725,13 +1766,13 @@ func _step(from: int, to: int, dt: float) -> void:
 		for s: Dictionary in turrets:
 			var dd: float = np.distance_squared_to(s["pos"])
 			var r: float = s["range"]
-			if dd <= r * r and dd < float(s["best"]):
+			if dd <= r * r and dd < float(s["best"]) and _sight(s["cell"], np):
 				s["best"] = dd
 				s["target"] = i
 		var kd := np.distance_squared_to(kp)
 		if kd < KEEPER_REACH * KEEPER_REACH and not fleeing[i] and keeper_down <= 0.0:
 			keeper_hp -= maxf(TYPE_DPS[t], 0.5) * dt
-		if kd <= kr2 and kd < float(keeper["best"]):
+		if kd <= kr2 and kd < float(keeper["best"]) and _sight(Vector2i(kp.round()), np):
 			keeper["best"] = kd
 			keeper["target"] = i
 		i += 1
@@ -2196,6 +2237,7 @@ func _kill(i: int, push_dir: Vector2 = Vector2.ZERO, blast: float = 1.0) -> void
 	kills += 1
 	if group[i] < bands.size():
 		bands[group[i]]["lost"] = int(bands[group[i]]["lost"]) + 1
+		bands[group[i]]["recent"] = float(bands[group[i]].get("recent", 0.0)) + 1.0
 	scrap += TYPE_SCRAP[kind[i]]
 	if boss[i]:
 		scrap += WARLORD_SCRAP
@@ -2352,7 +2394,7 @@ func _setup_bands() -> void:
 	bands.clear()
 	_shift_t = 0.0
 	for k: int in range(spawn_points.size()):
-		bands.append({"stage": -1, "cell": Vector2i(-1, -1), "gathered": 0, "wait": 0.0, "spawned": 0, "lost": 0, "weight": 1.0})
+		bands.append({"stage": -1, "cell": Vector2i(-1, -1), "gathered": 0, "wait": 0.0, "spawned": 0, "lost": 0, "weight": 1.0, "recent": 0.0, "regroup": 0.0, "cd": 0.0})
 	# Night 1 the swarm is still feeling you out: no massing yet.
 	if night >= 2:
 		_place_stages()
@@ -2405,6 +2447,8 @@ func _place_stages() -> void:
 func _update_bands(delta: float) -> void:
 	var wave := float(wave_size(night)) / maxf(1.0, float(bands.size()))
 	for k: int in range(bands.size()):
+		_update_regroup(k, delta)
+	for k: int in range(bands.size()):
 		var band: Dictionary = bands[k]
 		var g := int(band["gathered"])
 		if g <= 0:
@@ -2433,6 +2477,48 @@ func _update_bands(delta: float) -> void:
 		if best >= 0 and lost_total >= 40 and float(bands[best]["weight"]) >= 1.3 and not bool(bands[best].get("told", false)):
 			bands[best]["told"] = true
 			messages.append("The swarm shifts %s." % _side(spawn_points[best]))
+
+
+## Losses in the last few seconds decay; a massacre makes the band pull back
+## (holding 3), and when its time is up it comes again (holding 2).
+func _update_regroup(k: int, delta: float) -> void:
+	var band: Dictionary = bands[k]
+	band["recent"] = float(band.get("recent", 0.0)) * exp(-delta / 6.0)
+	band["cd"] = maxf(0.0, float(band.get("cd", 0.0)) - delta)
+	var rg := float(band.get("regroup", 0.0))
+	if rg > 0.0:
+		rg -= delta
+		band["regroup"] = rg
+		if rg <= 0.0:
+			var count := 0
+			for i: int in range(n):
+				if group[i] == k and holding[i] == 3:
+					holding[i] = 2
+					courage[i] = maxf(courage[i], 0.9)
+					count += 1
+			if count >= 10:
+				events.append(["roar", Vector2(spawn_points[k])])
+				messages.append("%d come again from the %s!" % [count, _side(spawn_points[k])])
+		return
+	if float(band["recent"]) < REGROUP_LOSS or float(band["cd"]) > 0.0 or _last_stand:
+		return
+	var count := 0
+	for i: int in range(n):
+		if group[i] == k and holding[i] != 3 and not fleeing[i] and fury[i] <= 0.0 and boss[i] == 0 and scout[i] == 0:
+			if holding[i] == 1:
+				band["gathered"] = int(band["gathered"]) - 1
+			holding[i] = 3
+			count += 1
+	band["recent"] = 0.0
+	band["cd"] = REGROUP_COOLDOWN
+	if count >= 10:
+		band["regroup"] = REGROUP_SECONDS
+		_repath_dirty = true   # the next routes take in what they just saw
+		messages.append("The swarm pulls back from the %s to regroup." % _side(spawn_points[k]))
+	else:
+		for i: int in range(n):
+			if group[i] == k and holding[i] == 3:
+				holding[i] = 0
 
 
 func _charge(k: int) -> void:

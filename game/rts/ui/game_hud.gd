@@ -1236,6 +1236,9 @@ func refresh() -> void:
 		var b: Button = _tool_buttons[t]
 		b.visible = day
 		b.button_pressed = game.tool == t
+		if sim.BUILD.has(t) and b.has_meta("caption"):
+			var cap: Label = b.get_meta("caption")
+			cap.text = str(sim.build_cost(t))
 	for a: String in _ability_buttons:
 		var b: Button = _ability_buttons[a]
 		b.visible = night

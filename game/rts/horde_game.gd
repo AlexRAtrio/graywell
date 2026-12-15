@@ -56,6 +56,8 @@ const MAPS := [
 		"blurb": "The beacon on a rocky plateau ringed by cliffs, with a few ramps up. A good first map."},
 	{"name": "Drowned City", "gen": "generate_city", "seed": 23,
 		"blurb": "A flooded city. The beacon's square sits on an island: five bridges, a maze of streets and houses, a canyon to the north-west. Harder."},
+	{"name": "Debug: night 5", "gen": "generate", "seed": 11, "start_night": 5, "scrap": 3000,
+		"blurb": "For testing the swarm. Graywell Plateau, starting on day 5 with 3000 scrap. F9 shows what the Hive is thinking."},
 ]
 var _paused := false
 var _speed := 1
@@ -118,6 +120,14 @@ func _new_game(seed: int = -1) -> void:
 	_sim_seed = seed if seed >= 0 else _rng.randi()
 	sim.solid_walls = bool(Profile.setting("solid_walls"))
 	sim.setup(map.grid, map.beacon, _sim_seed, map.water_cells, map.bridge_cells)
+	var m: Dictionary = MAPS[map_index]
+	if m.has("start_night"):
+		# Debug start: a later night straight away, with plenty to build with.
+		sim.night = int(m["start_night"])
+		sim._pick_spawn_points()
+		sim.plan_wave()
+	if m.has("scrap"):
+		sim.scrap = float(m["scrap"])
 	_speed = int(Profile.setting("speed"))
 	_paused = false
 	_recorded = false
@@ -136,7 +146,7 @@ func _new_game(seed: int = -1) -> void:
 	_mm.visible_instance_count = 0
 	camera.position = (Vector2(map.beacon) + Vector2(0.5, 0.5)) * TILE
 	_set_zoom(1)
-	_say("Day 1: build, then Enter.")
+	_say("Day %d: build, then Enter." % sim.night)
 	_last_phase = sim.phase
 	_refresh_ui()
 

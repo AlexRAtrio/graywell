@@ -119,6 +119,7 @@ func _new_game(seed: int = -1) -> void:
 	sim = Sim.new()
 	_sim_seed = seed if seed >= 0 else _rng.randi()
 	sim.solid_walls = bool(Profile.setting("solid_walls"))
+	sim.scripted_ai = bool(Profile.setting("scripted_ai"))   # the title screen's swarm AI switch
 	sim.setup(map.grid, map.beacon, _sim_seed, map.water_cells, map.bridge_cells)
 	var m: Dictionary = MAPS[map_index]
 	if m.has("start_night"):

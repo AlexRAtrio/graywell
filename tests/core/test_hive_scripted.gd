@@ -82,3 +82,18 @@ func test_attackers_come_straight_in_on_their_side() -> void:
 	var on_line := east[sim.grid.index_of(b + Vector2i(10, 0))]
 	var round_the_side := east[sim.grid.index_of(b + Vector2i(0, 10))]
 	assert_float(on_line).is_less(round_the_side)
+
+
+func test_the_switch_picks_the_ai_and_a_save_keeps_it() -> void:
+	var sim := HordeSim.new()
+	sim.scripted_ai = true
+	sim.setup(TileGrid.new(HordeSim.MAP_W, HordeSim.MAP_H), Vector2i(48, 32), 3)
+	assert_bool(sim.hive.director is HiveScripted).is_true()
+	assert_str(sim.wave_reason).contains("They open with")
+	var saved := sim.save_state()
+	var other := HordeSim.new()
+	other.setup(TileGrid.new(HordeSim.MAP_W, HordeSim.MAP_H), Vector2i(48, 32), 3)
+	assert_bool(other.hive.director is HiveScripted).is_false()
+	other.load_state(saved)
+	assert_bool(other.hive.director is HiveScripted).is_true()
+	assert_str(other.hive.director.doctrine).is_equal(sim.hive.director.doctrine)

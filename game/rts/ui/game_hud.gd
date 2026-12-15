@@ -814,6 +814,10 @@ var title_screen: Control
 var _lore_i := 0
 var _lore_text: RichTextLabel
 var _title_box: Control
+const AI_BLURBS := [
+	"Scouts, pivots when an attack fails, learns your base night to night.",
+	"Five set plans (flood, spearhead, pincer, siege, feint), switched at random every 30-45 s.",
+]
 var _lore_box: Control
 var map_choice := 0
 
@@ -834,7 +838,7 @@ func _build_title(root: Control) -> void:
 	title_screen.add_child(bg)
 	# The menu.
 	_title_box = VBoxContainer.new()
-	_title_box.position = Vector2(200, 70)
+	_title_box.position = Vector2(200, 52)
 	_title_box.custom_minimum_size = Vector2(240, 0)
 	_title_box.add_theme_constant_override("separation", 6)
 	title_screen.add_child(_title_box)
@@ -877,6 +881,33 @@ func _build_title(root: Control) -> void:
 	_map_blurb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_map_blurb.custom_minimum_size = Vector2(240, 26)
 	_title_box.add_child(_map_blurb)
+	# Which swarm AI the next game uses (kept in the settings).
+	_title_box.add_child(_header("SWARM AI"))
+	var ais := HBoxContainer.new()
+	ais.add_theme_constant_override("separation", 4)
+	var ai_group := ButtonGroup.new()
+	var ai_blurb := _label("", DIM, 9)
+	ai_blurb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ai_blurb.custom_minimum_size = Vector2(240, 18)
+	for spec: Array in [[false, "Adaptive", AI_BLURBS[0]], [true, "Scripted", AI_BLURBS[1]]]:
+		var on: bool = spec[0]
+		var blurb: String = spec[2]
+		var b := Button.new()
+		b.text = spec[1]
+		b.tooltip_text = blurb
+		b.toggle_mode = true
+		b.button_group = ai_group
+		b.button_pressed = bool(Profile.setting("scripted_ai")) == on
+		b.focus_mode = Control.FOCUS_NONE
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.pressed.connect(func() -> void:
+			Profile.set_setting("scripted_ai", on)
+			ai_blurb.text = blurb)
+		ais.add_child(b)
+		if b.button_pressed:
+			ai_blurb.text = blurb
+	_title_box.add_child(ais)
+	_title_box.add_child(ai_blurb)
 	var begin := Button.new()
 	begin.text = "Begin"
 	begin.focus_mode = Control.FOCUS_NONE

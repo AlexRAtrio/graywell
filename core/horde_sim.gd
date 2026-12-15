@@ -1426,7 +1426,10 @@ func _damage_structure(c: Vector2i, amount: float) -> void:
 		_splats.append({"p": mid, "t": 3.0})
 		messages.append("A %s was destroyed." % st["kind"])
 		events.append(["crash", mid])
+		var kind_lost: String = st["kind"]
 		_remove_structure(c)
+		if phase == "night":
+			hive.structure_lost(c, kind_lost)
 		_cheer(mid, 6.0)
 
 
@@ -1930,6 +1933,9 @@ func _downhill(fc: PackedFloat32Array, cx: int, cy: int) -> int:
 			var nx := cx + ox
 			var ny := cy + oy
 			if (ox != 0 or oy != 0) and nx >= 0 and ny >= 0 and nx < w and ny < MAP_H:
+				# No cutting a corner past rock: the step would be blocked.
+				if ox != 0 and oy != 0 and (is_inf(fc[nx + cy * w]) or is_inf(fc[cx + ny * w])):
+					continue
 				var j := nx + ny * w
 				if fc[j] < here and (best_j < 0 or fc[j] < fc[best_j]):
 					best_j = j

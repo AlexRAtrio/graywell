@@ -55,6 +55,10 @@ const SCOUT_MARCH := 2.5           # scouts run this much faster than a march
 const SCOUT_VERDICT := 10.0        # seconds after scouting starts, the strike goes anyway
 const SCOUT_LOOK := 2.5            # seconds a scout party attacks before it counts
 const STRIKE_MARCH := 1.4          # a strike hurries this much faster than a march
+const STRIKE_MASS_WAIT := 5.0      # a strike gathers out of range this long at most, then goes as one
+const BREACH_COOLDOWN := 10.0      # seconds between reserve pushes through breaches
+const MEMORY_FIRE := 15.0          # sector cost per kill a second of guns the swarm remembers there
+const LEARN_TRY := 0.6             # how much an untried doctrine is worth trying (UCB bonus)
 
 ## The playbook. Each squad: role, which sector (pick), share of the wave,
 ## when it's released (s), and when it attacks (go). Picks: "cheap:N" the
@@ -71,7 +75,7 @@ const PLAYBOOK := {
 			{"role": "probe", "pick": "cheap:0", "share": 0.1, "at": 0.0, "go": "arrive"},
 			{"role": "probe", "pick": "cheap:1", "share": 0.1, "at": 3.0, "go": "arrive"},
 			{"role": "probe", "pick": "cheap:2", "share": 0.1, "at": 6.0, "go": "arrive"},
-			{"role": "main", "pick": "best_probe", "share": 0.4, "at": 22.0, "go": "arrive"},
+			{"role": "main", "pick": "best_probe", "share": 0.4, "at": 22.0, "go": "massed"},
 		],
 	},
 	"probe_exploit": {
@@ -123,6 +127,7 @@ var _hp_at_dusk := 0
 ## Tonight's planned sector per doctrine squad, picked at dawn (-1: decided
 ## during the night), and the map-edge entry for each.
 var _plan_sectors: Array[int] = []
+var _breach_t := 0.0                   # no breach pushes before this (night time)
 var _lanes := {}                       # sector -> its lane (route costs), until structures change
 var _lanes_built := -1                 # structure count the lanes were built for
 
@@ -151,9 +156,104 @@ func plan_night() -> void:
 		doctrine = "pincer"
 	else:
 		doctrine = "probe_exploit"
-	var tell: String = PLAYBOOK[doctrine]["tell"]
+	var learned := ""
+	if sim.night >= 3:
+		var pick := _learned_doctrine(doctrine)
+		if pick != doctrine:
+			learned = _learned_tell(pick)
+			doctrine = pick
+	var tell: String = PLAYBOOK[doctrine]["tell"] + learned
 	sim.wave_reason += (" " if sim.wave_reason != "" else "") + tell
 	_plan_entries()
+
+
+## How well a doctrine has done against this keeper: beacon damage plus what
+## it tore down, per night it was tried. -1 if never tried.
+func _doctrine_score(d: String) -> float:
+	var total := 0.0
+	var n := 0
+	for h: Dictionary in history:
+		if h["doctrine"] == d:
+			total += float(h["damage"]) + 4.0 * float(h.get("taken", 0))
+			n += 1
+	return total / n if n > 0 else -1.0
+
+
+## Learning across nights: the doctrine that has hurt this keeper most, with
+## a nudge to try what it hasn't (upper confidence bound), unless the rules'
+## pick `rule` is as good.
+func _learned_doctrine(rule: String) -> String:
+	var tries := history.size()
+	var best := rule
+	var best_v := -INF
+	var top := 1.0
+	for d: String in PLAYBOOK:
+		top = maxf(top, _doctrine_score(d))
+	for d: String in PLAYBOOK:
+		var s := _doctrine_score(d)
+		var n := 0
+		for h: Dictionary in history:
+			if h["doctrine"] == d:
+				n += 1
+		var v := (s / top if s >= 0.0 else 0.5) + LEARN_TRY * sqrt(log(float(tries + 1)) / float(n + 1))
+		if d == rule:
+			v += 0.15   # the rules know tonight's base; a small edge
+		if v > best_v:
+			best_v = v
+			best = d
+	return best
+
+
+func _learned_tell(d: String) -> String:
+	var s := _doctrine_score(d)
+	if s > 0.0:
+		return " Last time that hurt you most: they're doing it again."
+	if s < 0.0:
+		return " They're trying something new."
+	return " They've changed their plan."
+
+
+## Tonight's attacks, side by side, for the swarm's memory (H1): one per
+## sector a squad fought in.
+func _record_attempts() -> void:
+	var sim: HordeSim = _sim_ref.get_ref()
+	var done := {}
+	for sq: Dictionary in squads:
+		var k := int(sq["sector"])
+		if k < 0 or done.has(k) or int(sq["spawned"]) == 0 or sq["role"] == "scout":
+			continue
+		done[k] = true
+		var t: Dictionary = sim.hive.memory.tonight(k)
+		sim.hive.memory.record_attempt({"night": sim.night, "doctrine": doctrine, "sector": k, "role": sq["role"],
+			"spent": int(t["deaths"]), "damage": snappedf(float(t["damage"]), 0.1), "breached": int(t["fallen"]) > 0,
+			"destroyed": int(t["destroyed"]), "pivots": int(sq["pivots"])})
+
+
+## A wall came down at cell c: the squad attacking that side gets the reserve
+## behind it, at once. The breach is where to pour in.
+func breach(c: Vector2i) -> void:
+	var sim: HordeSim = _sim_ref.get_ref()
+	if _reserve <= 0 or sim._night_time < _breach_t:
+		return
+	var off := Vector2(c - sim.beacon)
+	var best := -1
+	var best_d := INF
+	for k: int in range(squads.size()):
+		var sq := squads[k]
+		if sq["state"] != "assault" or int(sq["sector"]) < 0 or sq["role"] == "scout":
+			continue
+		var d := absf(angle_difference(off.angle(), _angle(int(sq["sector"]))))
+		if d < best_d:
+			best_d = d
+			best = k
+	if best < 0 or best_d > PI / SECTORS * 2.5:
+		return
+	_breach_t = sim._night_time + BREACH_COOLDOWN
+	var count := mini(_reserve, maxi(30, _reserve / 3))
+	_reserve -= count
+	_release(squads[best], count)
+	sim.messages.append("They've broken your %s wall: more pour through the gap!" % sim._side(c))
+	sim.hive.note("commit", best, c, count)
 
 
 ## Where each of tonight's squads will come in: a sector for each, and the
@@ -202,6 +302,7 @@ func night_started() -> void:
 	squads.clear()
 	_queue.clear()
 	_lanes.clear()
+	_breach_t = 0.0
 	_lanes_built = sim.structures.size()
 	_fails.resize(SECTORS)
 	_fails.fill(0)
@@ -338,7 +439,11 @@ func arrived(k: int) -> bool:
 
 func night_ended() -> void:
 	var sim: HordeSim = _sim_ref.get_ref()
-	history.append({"night": sim.night, "doctrine": doctrine, "damage": _hp_at_dusk - maxi(sim.beacon_hp, 0)})
+	var taken := 0
+	for k: int in range(SECTORS):
+		taken += int(sim.hive.memory.tonight(k)["destroyed"])
+	history.append({"night": sim.night, "doctrine": doctrine, "damage": _hp_at_dusk - maxi(sim.beacon_hp, 0), "taken": taken})
+	_record_attempts()
 	if history.size() > 8:
 		history.pop_front()
 
@@ -394,7 +499,7 @@ func _maybe_go(sq: Dictionary, _delta: float) -> void:
 		return
 	var out := int(sq["spawned"]) - int(sq["lost"])
 	var waited := sim._night_time - float(sq["first_at"])
-	if int(sq["gathered"]) >= maxi(1, roundi(out * MASSED_SHARE)) and int(sq["spawned"]) >= int(sq["planned"]) * 0.9 or waited > MASS_WAIT:
+	if int(sq["gathered"]) >= maxi(1, roundi(out * MASSED_SHARE)) and int(sq["spawned"]) >= int(sq["planned"]) * 0.9 or waited > float(sq.get("mass_wait", MASS_WAIT)):
 		_go(squads.find(sq))
 
 
@@ -659,7 +764,11 @@ func _strike(k: int, to: int, say: String) -> void:
 	var sq := squads[k]
 	var from_cell: Vector2i = sq["cell"]
 	_aim(sq, to)
-	sq["state"] = "assault"     # they attack as they arrive, no waiting
+	# A quick run round out of range, a few seconds to bunch up, then all at
+	# once: a trickle into the guns is what got them killed the first time.
+	sq["state"] = "marching"
+	sq["go"] = "massed"
+	sq["mass_wait"] = STRIKE_MASS_WAIT
 	sq["since"] = sim._night_time
 	sq["progress"] = []
 	sq["speed"] = STRIKE_MARCH
@@ -743,7 +852,9 @@ func _score_sectors() -> void:
 		_fails.fill(0)
 	for k: int in range(SECTORS):
 		var cost := 1e6 if _ring_cell(k).x < 0 else _ray_cost(k, enter)
-		sector_cost[k] = cost + FAIL_COST * _fails[k]
+		# What it remembers from earlier nights: guns it's sure of cost more.
+		var mem: Dictionary = sim.hive.memory.sector(k)
+		sector_cost[k] = cost + FAIL_COST * _fails[k] + MEMORY_FIRE * float(mem["fire"]) * float(mem["conf"])
 
 
 func _sorted_sectors() -> Array[int]:

@@ -253,28 +253,22 @@ const LAST_STAND_MIN := 15
 const IMPATIENT := 150.0                 # seconds out before holding turns to charging
 const FOG_IMPATIENT := 0.5
 const LAST_STAND_LATEST := 100.0        # ...or this long after the last spawn, however many                     # stance for seeing a building fall or the keeper go down
-# The hive: coordinated behaviour per warband (one per spawn point).
-# Massing: a warband stops at a staging point just outside the reach of your
-# defences until enough of it has gathered, then charges all at once.
-const STAGE_MARGIN := 4.0       # tiles outside the defences' reach
-const STAGE_RADIUS := 5.0       # how far from the staging point they gather
-const RUSH_SIZE := 25           # gathered aliens that trigger a charge
-const RUSH_SHARE := 0.15        # ...or this share of the warband's night
-# Regrouping: a warband that loses REGROUP_LOSS in a few seconds (a killbox)
-# pulls back for REGROUP_BACK s out of reach, waits, and comes again together
-# after REGROUP_SECONDS, by whatever way the danger it saw now favours.
-const REGROUP_LOSS := 35.0
-const REGROUP_SECONDS := 16.0     # at least; then until most reach the new flank
-const REGROUP_MAX := 45.0
-const FLANK_RADIUS := 15.0        # the new staging point, this far from the beacon
-const FLANK_AVOID := 1.4          # radians either side of the killbox it won't pick
-const REGROUP_BACK := 6.0
-const REGROUP_COOLDOWN := 40.0
-const KILLBOX_RADIUS := 6.0
-const KILLBOX_FEAR := 8.0
-const RUSH_WAIT := 8.0          # seconds after the first arrives before charging anyway
-# Exploit: spawning shifts toward the warbands that are losing fewest.
-const SHIFT_EVERY := 6.0
+# Warband tuning lives in core/hive/warbands.gd.
+const STAGE_MARGIN := HiveWarbands.STAGE_MARGIN
+const STAGE_RADIUS := HiveWarbands.STAGE_RADIUS
+const RUSH_SIZE := HiveWarbands.RUSH_SIZE
+const RUSH_SHARE := HiveWarbands.RUSH_SHARE
+const REGROUP_LOSS := HiveWarbands.REGROUP_LOSS
+const REGROUP_SECONDS := HiveWarbands.REGROUP_SECONDS
+const REGROUP_MAX := HiveWarbands.REGROUP_MAX
+const FLANK_RADIUS := HiveWarbands.FLANK_RADIUS
+const FLANK_AVOID := HiveWarbands.FLANK_AVOID
+const REGROUP_BACK := HiveWarbands.REGROUP_BACK
+const REGROUP_COOLDOWN := HiveWarbands.REGROUP_COOLDOWN
+const KILLBOX_RADIUS := HiveWarbands.KILLBOX_RADIUS
+const KILLBOX_FEAR := HiveWarbands.KILLBOX_FEAR
+const RUSH_WAIT := HiveWarbands.RUSH_WAIT
+const SHIFT_EVERY := HiveWarbands.SHIFT_EVERY
 # Sabotage: spitters pick targets: generators first, then lights, manned
 # guns, guns, catapults; they walk up to a generator within SABOTAGE_RANGE.
 const SABOTAGE_RANGE := 12.0
@@ -348,7 +342,6 @@ var pace := PackedFloat32Array()        # walking speed multiplier
 var _temper: Array[int] = []            # per spawn point, this night
 var _lure := PackedInt32Array()         # per cell: index of a nearby defence cell, or -1
 var _scout_t := 0.0
-var _seen := {}                         # defences the scouts have reported tonight
 var warlord_at := Vector2(-999, -999)   # where the warlord is (off-map: none)
 var _roar_t := 0.0
 var roars := 0
@@ -418,7 +411,13 @@ var upgrades := {"range": 0, "rate": 0, "walls": 0, "catapult": 0, "k_gun": 0, "
 ## Tonight's type mix (sums to 1) and why the horde chose it.
 var wave_weights: Array[float] = []
 var wave_reason := ""
-var _intel_share := 0.0
+## The Hive: the swarm's mind above the single alien (core/hive/).
+var hive := Hive.new(self)
+var _intel_share: float:
+	get: return hive.intel._intel_share
+	set(v): hive.intel._intel_share = v
+var _seen: Dictionary:
+	get: return hive.intel._seen
 var caches: Array[Dictionary] = []      # {cell, scrap}
 var stranded: Array[Vector2i] = []       # survivors waiting for rescue
 var crew := 0                            # rescued survivors
@@ -455,13 +454,15 @@ var _lit := PackedByteArray()           # 1 where a powered floodlight shines
 var _pv_t := 0.0
 ## Per warband: {stage (dist value to wait at, -1 none), cell, gathered,
 ## wait, spawned, lost, weight}.
-var bands: Array[Dictionary] = []
-var _shift_t := 0.0
+var bands: Array[Dictionary]:
+	get: return hive.warbands.bands
 var _generators: Array[Vector2i] = []
 var _wx_speed := 1.0
 ## The defence the swarm remembers best from earlier nights: spitters go for
 ## it first, and the preview names it. (-1, -1): none.
-var marked := Vector2i(-1, -1)
+var marked: Vector2i:
+	get: return hive.intel.marked
+	set(v): hive.intel.marked = v
 ## Tonight's (or, by day, the coming night's) weather: a key of WEATHER.
 var weather := "clear"
 ## River cells (impassable unless frozen) and the bridges over it: each an
@@ -610,6 +611,7 @@ func save_state() -> Dictionary:
 		"known": planner.known, "witnessed": planner.witnessed,
 		"day_hours": day_hours, "sites": sites.duplicate(true), "expeditions": expeditions.duplicate(true),
 		"event": event, "nests_burned": nests_burned, "solid_walls": solid_walls,
+		"hive_memory": hive.memory.save_state(),
 	}
 
 
@@ -672,6 +674,7 @@ func load_state(d: Dictionary) -> void:
 	expeditions.assign(d.get("expeditions", []))
 	event = String(d.get("event", ""))
 	nests_burned = int(d.get("nests_burned", 0))
+	hive.memory.load_state(d.get("hive_memory", {}))
 	_recompute_power()
 	structures_changed = true
 
@@ -1124,63 +1127,11 @@ func _apply_gun_upgrades(st: Dictionary) -> void:
 	st["rate"] = float(spec["rate"]) * (1.0 + 0.25 * upgrades["rate"])
 
 
-## Tonight's makeup. Night 1 is the plain mix; later nights shift it to
-## counter the defences the horde knows about, more so the more of last
-## night's horde got back to tell it.
+## Tonight's makeup: the weather, then the Hive's answer to your defences
+## (core/hive/intel.gd).
 func plan_wave() -> void:
 	_pick_weather()
-	wave_weights.clear()
-	for w: float in TYPE_WEIGHT:
-		wave_weights.append(w)
-	if night < 2:
-		wave_weights[0] += wave_weights[4]
-		wave_weights[4] = 0.0
-	wave_reason = ""
-	if night >= 2:
-		var count := {"wall": 0, "gun": 0, "catapult": 0, "light": 0}
-		for c: Vector2i in structures:
-			var k: String = structures[c]["kind"]
-			if k == "turret" or k == "mg":
-				count["gun"] += 1
-			elif count.has(k):
-				count[k] += 1
-		var total := maxf(1.0, float(count["wall"]) * 0.25 + count["gun"] + count["catapult"] + count["light"])
-		var adapt := ADAPT_BASE + (1.0 - ADAPT_BASE) * _intel_share
-		var walls := float(count["wall"]) * 0.25 / total * adapt
-		var guns := float(count["gun"]) / total * adapt
-		var cats := float(count["catapult"]) / total * adapt
-		var lit := float(count["light"]) / total * adapt
-		wave_weights[4] += 0.12 * walls
-		wave_weights[1] += 0.10 * walls + 0.04 * cats
-		wave_weights[2] += 0.10 * guns + 0.06 * cats
-		wave_weights[3] += 0.06 * lit
-		var rest := 0.0
-		for j: int in range(1, wave_weights.size()):
-			rest += wave_weights[j]
-		wave_weights[0] = maxf(0.4, 1.0 - rest)
-		var biggest := maxf(maxf(walls, guns), maxf(cats, lit))
-		if biggest > 0.05:
-			if biggest == walls:
-				wave_reason = "Answering your walls: bloaters, crushers."
-			elif biggest == guns:
-				wave_reason = "Answering your guns: spitters."
-			elif biggest == cats:
-				wave_reason = "Answering your catapults: crushers, spitters."
-			else:
-				wave_reason = "Answering your lights: overseers."
-			if _intel_share < 0.2:
-				wave_reason += " (a guess)"
-	if planner != null and night >= 2:
-		_pick_marked()
-		if marked.x >= 0:
-			var what: String = structures[marked]["kind"]
-			what = {"turret": "gun", "mg": "MG nest"}.get(what, what)
-			wave_reason += (" " if wave_reason != "" else "") + "Target: your %s (%s)." % [what, _side(marked)]
-	var sum := 0.0
-	for w: float in wave_weights:
-		sum += w
-	for j: int in range(wave_weights.size()):
-		wave_weights[j] /= sum
+	hive.plan_night()
 
 
 ## Rough counts by type for the night preview.
@@ -1426,6 +1377,7 @@ func _repair(c: Vector2i) -> void:
 	if phase != "day" or cost <= 0 or scrap < cost:
 		return
 	scrap -= cost
+	hive.memory.repaired(float(structures[c]["max_hp"]) - float(structures[c]["hp"]))
 	structures[c]["hp"] = structures[c]["max_hp"]
 	_repath_dirty = true
 
@@ -1481,6 +1433,7 @@ func _damage_structure(c: Vector2i, amount: float) -> void:
 		return
 	var st: Dictionary = structures[c]
 	st["hp"] = float(st["hp"]) - amount
+	hive.memory.structure_hit(c, amount, st["kind"], float(st["hp"]) <= 0.0)
 	if float(st["hp"]) <= 0.0:
 		var mid := center_of(c)
 		_splats.append({"p": mid, "t": 3.0})
@@ -1520,14 +1473,13 @@ func _start_night() -> void:
 	_last_spawn = 0.0
 	_warlord_sent = false
 	_scout_t = 0.0
-	_seen.clear()
 	warlord_at = Vector2(-999, -999)
 	planner.clear_danger()
 	_resolve_expeditions()
 	event = ""
 	to_spawn = roundi(wave_size(night) * (1.0 + NOISE_PER_CACHE * noise) * (1.0 - NEST_CUT * nests_burned))
 	nests_burned = 0
-	_setup_bands()
+	hive.night_started()
 	_spawn_acc = 0.0
 	scare_cooldown = 0.0
 	for k: String in cooldowns:
@@ -1543,7 +1495,7 @@ func _end_night() -> void:
 	keeper_down = 0.0
 	keeper_hp = keeper_max_hp()
 	var share := clampf(survivors / INTEL_FULL, 0.0, 1.0)
-	_intel_share = share
+	hive.night_ended(share)
 	planner.remember(share)
 	planner.clear_danger()
 	survivors = 0
@@ -1897,6 +1849,7 @@ func _step(from: int, to: int, dt: float) -> void:
 		var ncy := clampi(roundi(np.y), 0, MAP_H - 1)
 		if mines.has(Vector2i(ncx, ncy)):
 			mines.erase(Vector2i(ncx, ncy))
+			hive.memory.mine_found(Vector2i(ncx, ncy))
 			_relocate(i, np)
 			_explode(Vector2(ncx, ncy), float(BUILD["mine"]["radius"]), 2.0)
 			continue
@@ -2386,11 +2339,7 @@ func _shoot(s: Dictionary, delta: float, color: Color) -> void:
 
 func _kill(i: int, push_dir: Vector2 = Vector2.ZERO, blast: float = 1.0) -> void:
 	kills += 1
-	if group[i] < bands.size():
-		bands[group[i]]["lost"] = int(bands[group[i]]["lost"]) + 1
-		bands[group[i]]["recent"] = float(bands[group[i]].get("recent", 0.0)) + 1.0
-		bands[group[i]]["where"] = Vector2(bands[group[i]].get("where", Vector2.ZERO)) + pos[i]
-		bands[group[i]]["wn"] = float(bands[group[i]].get("wn", 0.0)) + 1.0
+	hive.alien_lost(i)
 	scrap += TYPE_SCRAP[kind[i]]
 	if boss[i]:
 		scrap += WARLORD_SCRAP
@@ -2530,261 +2479,35 @@ func _sabotage_rank(c: Vector2i) -> int:
 	return 99
 
 
-## The known defence that worries the swarm most: the gun, catapult or light
-## whose cell the survivors' reports mark as most dangerous.
 func _pick_marked() -> void:
-	marked = Vector2i(-1, -1)
-	var best := 1.5
-	for c: Vector2i in structures:
-		if _sabotage_rank(c) >= 99:
-			continue
-		var k: float = planner.known[grid.index_of(c)]
-		if structures[c]["kind"] == "catapult":
-			k *= 1.5
-		if k > best:
-			best = k
-			marked = c
+	hive.intel._pick_marked()
 
 
-## Tonight's warbands: where each will stage before charging.
+# Warbands live in core/hive/warbands.gd; these forward to them.
 func _setup_bands() -> void:
-	bands.clear()
-	_shift_t = 0.0
-	for k: int in range(spawn_points.size()):
-		bands.append({"stage": -1, "cell": Vector2i(-1, -1), "gathered": 0, "wait": 0.0, "spawned": 0, "lost": 0, "weight": 1.0, "recent": 0.0, "regroup": 0.0, "cd": 0.0})
-	# Night 1 the swarm is still feeling you out: no massing yet.
-	if night >= 2:
-		_place_stages()
-	# A feint: from night 2, one warband (smaller) attacks at once, to draw your
-	# fire and your keeper, while the others mass for the real charge.
-	if night >= 2 and bands.size() >= 2:
-		var f := _rng.randi() % bands.size()
-		bands[f]["stage"] = -1
-		bands[f]["weight"] = 0.6
-		bands[f]["feint"] = true
+	hive.warbands.night_started()
 
 
-## Follows each warband's route from its spawn point and puts the staging
-## point STAGE_MARGIN tiles before the first defence could reach it.
-func _place_stages() -> void:
-	var reach: Array = []
-	for st: Dictionary in turrets:
-		reach.append([Vector2(st["pos"]), float(st["range"]) + STAGE_MARGIN])
-	for st: Dictionary in catapults:
-		reach.append([Vector2(st["pos"]), 6.0 + STAGE_MARGIN])
-	for c: Vector2i in lights:
-		reach.append([Vector2(c), light_radius() + STAGE_MARGIN])
-	for k: int in range(bands.size()):
-		var cell := spawn_points[k]
-		var stage := -1
-		var at := Vector2i(-1, -1)
-		for _s: int in range(400):
-			var hit := false
-			for r: Array in reach:
-				if Vector2(cell).distance_to(r[0]) <= float(r[1]):
-					hit = true
-					break
-			if hit:
-				stage = dist[grid.index_of(cell)]
-				at = cell
-				break
-			var d: Vector2 = flows[_field_of(0, 5)][grid.index_of(cell)]
-			if d == Vector2.ZERO:
-				break
-			cell += Vector2i(d.round())
-		# Don't stage right at the spawn or on top of the beacon.
-		if stage >= 0 and (TileGrid.distance(at, spawn_points[k]) < 6 or stage < 6):
-			stage = -1
-		bands[k]["stage"] = stage
-		bands[k]["cell"] = at
 
 
-## Every frame at night: charge when enough have gathered, or when the
-## stragglers stop coming; shift spawning toward the warbands losing fewest.
 func _update_bands(delta: float) -> void:
-	var wave := float(wave_size(night)) / maxf(1.0, float(bands.size()))
-	for k: int in range(bands.size()):
-		_update_regroup(k, delta)
-	for k: int in range(bands.size()):
-		var band: Dictionary = bands[k]
-		var g := int(band["gathered"])
-		if g <= 0:
-			band["wait"] = 0.0
-			continue
-		band["wait"] = float(band["wait"]) + delta
-		if g >= RUSH_SIZE or g >= wave * RUSH_SHARE or float(band["wait"]) > RUSH_WAIT:
-			_charge(k)
-	_shift_t += delta
-	if _shift_t >= SHIFT_EVERY and bands.size() > 1:
-		_shift_t = 0.0
-		var best := -1
-		var best_rate := 1e9
-		for k: int in range(bands.size()):
-			var sp := float(bands[k]["spawned"])
-			if sp < 20.0:
-				continue
-			var rate := float(bands[k]["lost"]) / sp
-			bands[k]["weight"] = clampf(1.5 - rate * 2.0, 0.25, 1.5)
-			if rate < best_rate:
-				best_rate = rate
-				best = k
-		var lost_total := 0
-		for bd: Dictionary in bands:
-			lost_total += int(bd["lost"])
-		if best >= 0 and lost_total >= 40 and float(bands[best]["weight"]) >= 1.3 and not bool(bands[best].get("told", false)):
-			bands[best]["told"] = true
-			messages.append("The swarm shifts %s." % _side(spawn_points[best]))
+	hive.tick(delta)
 
 
-## Losses in the last few seconds decay; a massacre makes the band pull back
-## (holding 3), and when its time is up it comes again (holding 2).
-func _update_regroup(k: int, delta: float) -> void:
-	var band: Dictionary = bands[k]
-	var fade := exp(-delta / 6.0)
-	band["recent"] = float(band.get("recent", 0.0)) * fade
-	band["where"] = Vector2(band.get("where", Vector2.ZERO)) * fade
-	band["wn"] = float(band.get("wn", 0.0)) * fade
-	band["cd"] = maxf(0.0, float(band.get("cd", 0.0)) - delta)
-	var rg := float(band.get("regroup", 0.0))
-	if rg > 0.0:
-		rg -= delta
-		# Past the minimum, go as soon as most have reached the new flank.
-		if rg < REGROUP_MAX - REGROUP_SECONDS and band.has("flank_cost") and _flank_share(k) >= 0.7:
-			rg = 0.0
-		band["regroup"] = rg
-		if rg <= 0.0:
-			if band.has("flank"):
-				# Mass at the new flank and charge from there.
-				band["cell"] = band["flank"]
-				band["stage"] = dist[grid.index_of(band["flank"])]
-				band["gathered"] = 0
-				band["wait"] = 0.0
-				band.erase("flank_cost")
-			var count := 0
-			for i: int in range(n):
-				if group[i] == k and holding[i] == 3:
-					# Back to thinking for themselves, bold, with the killbox
-					# now in what they know: the routes bend round it.
-					holding[i] = 0
-					courage[i] = maxf(courage[i], 0.8)
-					decide_t[i] = 0.0
-					count += 1
-			if count >= 10:
-				events.append(["roar", Vector2(spawn_points[k])])
-				messages.append("%d come again, now from the %s!" % [count, _side(Vector2i(band.get("flank", spawn_points[k])))])
-		return
-	if float(band["recent"]) < REGROUP_LOSS or float(band["cd"]) > 0.0 or _last_stand:
-		return
-	var count := 0
-	for i: int in range(n):
-		if group[i] == k and holding[i] != 3 and not fleeing[i] and fury[i] <= 0.0 and boss[i] == 0 and scout[i] == 0:
-			if holding[i] == 1:
-				band["gathered"] = int(band["gathered"]) - 1
-			holding[i] = 3
-			count += 1
-	band["recent"] = 0.0
-	band["cd"] = REGROUP_COOLDOWN
-	if count >= 10:
-		band["regroup"] = REGROUP_MAX
-		# Mark the killbox as known deadly, so the next routes go round it,
-		# and pick another side to come from.
-		if float(band.get("wn", 0.0)) > 1.0:
-			var at := Vector2(band["where"]) / float(band["wn"])
-			planner.add_known(at, KILLBOX_RADIUS, KILLBOX_FEAR)
-			band["killbox"] = at
-			_pick_flank(k, at)
-		band["where"] = Vector2.ZERO
-		band["wn"] = 0.0
-		_repath_dirty = true
-		messages.append("The swarm pulls back from the %s to regroup." % _side(spawn_points[k]))
-	else:
-		for i: int in range(n):
-			if group[i] == k and holding[i] == 3:
-				holding[i] = 0
 
 
-## A new side for warband k to come from after a killbox at `box`: the
-## staging point round the beacon whose way in is cheapest (danger, walls),
-## not within FLANK_AVOID of the killbox. Also the route there, round the
-## outside of the guns.
-func _pick_flank(k: int, box: Vector2) -> void:
-	var b := Vector2(beacon)
-	var box_ang := (box - b).angle()
-	var into: PackedFloat32Array = planner.costs_to_goal(planner.enter_costs(FIELD_BREAK_MULT[0] * BREAK_COST, 3.0))
-	var best := Vector2i(-1, -1)
-	var best_c := INF
-	for a: int in range(24):
-		var ang := TAU * a / 24.0
-		if absf(angle_difference(ang, box_ang)) < FLANK_AVOID:
-			continue
-		var c := Vector2i((b + Vector2.from_angle(ang) * FLANK_RADIUS).round())
-		if not grid.in_bounds(c) or dist[grid.index_of(c)] < 0:
-			continue
-		var cost: float = into[grid.index_of(c)] + _rng.randf() * 4.0
-		if cost < best_c:
-			best_c = cost
-			best = c
-	if best.x < 0:
-		return
-	band_flank(k, best)
 
 
 func band_flank(k: int, c: Vector2i) -> void:
-	var band: Dictionary = bands[k]
-	band["flank"] = c
-	# Getting there: stay out of the guns' reach, walk round walls.
-	var enter: PackedFloat32Array = planner.enter_costs(1000.0, 6.0)
-	# ...and round the outside, never across the middle of the base.
-	var keep_out := FLANK_RADIUS * 0.65
-	for y: int in range(maxi(0, beacon.y - ceili(keep_out)), mini(MAP_H, beacon.y + ceili(keep_out) + 1)):
-		for x: int in range(maxi(0, beacon.x - ceili(keep_out)), mini(MAP_W, beacon.x + ceili(keep_out) + 1)):
-			var q := Vector2i(x, y)
-			var dd := Vector2(q).distance_to(Vector2(beacon))
-			if dd < keep_out:
-				enter[grid.index_of(q)] += 40.0 * (1.0 - dd / keep_out) + 5.0
-	band["flank_cost"] = planner.costs_to_goal(enter, c)
+	hive.warbands.band_flank(k, c)
 
 
-## Share of warband k's regrouping aliens that have reached the flank.
-func _flank_share(k: int) -> float:
-	var fc: PackedFloat32Array = bands[k]["flank_cost"]
-	var tot := 0
-	var there := 0
-	for i: int in range(n):
-		if group[i] == k and holding[i] == 3:
-			tot += 1
-			var c := Vector2i(clampi(roundi(pos[i].x), 0, MAP_W - 1), clampi(roundi(pos[i].y), 0, MAP_H - 1))
-			if fc[grid.index_of(c)] < 6.0:
-				there += 1
-	return 1.0 if tot == 0 else float(there) / tot
 
 
-func _charge(k: int) -> void:
-	var count := 0
-	for i: int in range(n):
-		if group[i] == k and holding[i] == 1:
-			holding[i] = 2
-			courage[i] = maxf(courage[i], 0.9)
-			count += 1
-	bands[k]["gathered"] = 0
-	bands[k]["wait"] = 0.0
-	if count >= 15:
-		events.append(["roar", Vector2(bands[k]["cell"])])
-		messages.append("%d charging from the %s!" % [count, _side(spawn_points[k])])
 
 
 func _pick_band() -> int:
-	if bands.size() != spawn_points.size():
-		return _rng.randi() % spawn_points.size()
-	var total := 0.0
-	for b: Dictionary in bands:
-		total += float(b["weight"])
-	var r := _rng.randf() * total
-	for k: int in range(bands.size()):
-		r -= float(bands[k]["weight"])
-		if r <= 0.0:
-			return k
-	return bands.size() - 1
+	return hive.pick_band()
 
 
 func _side(c: Vector2i) -> String:
@@ -2797,19 +2520,8 @@ func _side(c: Vector2i) -> String:
 
 
 func _scout_look(p: Vector2) -> void:
-	for list: Array in [turrets, catapults]:
-		for st: Dictionary in list:
-			var sp: Vector2 = st["pos"]
-			if not _seen.has(st["cell"]) and p.distance_squared_to(sp) <= (SCOUT_SIGHT * wx("sight")) ** 2:
-				_seen[st["cell"]] = true
-				var reach: float = st.get("range", 6.0)
-				if list == catapults:
-					reach = 5.0
-				planner.add_threat_area(sp, reach * 0.9, THREAT_SEEN)
-	for c: Vector2i in lights:
-		if not _seen.has(c) and p.distance_squared_to(Vector2(c)) <= (SCOUT_SIGHT * wx("sight")) ** 2:
-			_seen[c] = true
-			planner.add_threat_area(Vector2(c), float(BUILD["light"]["radius"]), THREAT_SEEN * 0.5)
+	hive.intel._scout_look(p)
+	hive.memory.scout_look(p)
 
 
 func _impact(at: Vector2) -> void:
@@ -2947,13 +2659,16 @@ func use_ability(name: String, at: Vector2) -> bool:
 			for c: Vector2i in structures:
 				if center_of(c).distance_to(kp) <= r:
 					var st: Dictionary = structures[c]
+					var was := float(st["hp"])
 					st["hp"] = minf(float(st["max_hp"]), float(st["hp"]) + float(st["max_hp"]) * float(spec["share"]))
+					hive.memory.repaired(float(st["hp"]) - was)
 					fixed += 1
 			if fixed == 0:
 				return false
 			_repath_dirty = true
 			_blasts.append({"p": kp, "t": 0.0, "r": r})
 	cooldowns[name] = float(spec["cooldown"])
+	hive.memory.ability_used(name, at)
 	return true
 
 

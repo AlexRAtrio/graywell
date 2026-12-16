@@ -863,6 +863,8 @@ func _build_title(root: Control) -> void:
 	maps.add_theme_constant_override("separation", 4)
 	var group := ButtonGroup.new()
 	for k: int in range(game.MAPS.size()):
+		if not game.map_available(k):
+			continue
 		var b := Button.new()
 		b.text = game.MAPS[k]["name"]
 		b.tooltip_text = game.MAPS[k]["blurb"]
@@ -980,9 +982,9 @@ func show_title() -> void:
 	_title_box.visible = true
 	_records_panel.visible = true
 	var f := Profile.latest_save()
-	_continue.visible = f != ""
-	if f != "":
-		var d := Profile.read_save(f)
+	var d := Profile.read_save(f) if f != "" else {}
+	_continue.visible = not d.is_empty() and game.map_available(int(d["map"]))
+	if _continue.visible:
 		_continue.text = "Continue: %s, day %d" % [String(game.MAPS[int(d["map"])]["name"]), int(d["sim"]["night"])]
 	_refresh_records()
 	_lore_box.visible = false

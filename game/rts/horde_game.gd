@@ -51,14 +51,24 @@ var _music_t := 0.0
 var _dark: Node2D
 var hud: GameHud
 var map_index := 0
+## Maps marked "debug" only show up in editor and debug runs, never in the
+## release exports that go to itch.io.
+var allow_debug_maps := OS.is_debug_build()
 const MAPS := [
 	{"name": "Graywell Plateau", "gen": "generate", "seed": 11,
 		"blurb": "The beacon on a rocky plateau ringed by cliffs, with a few ramps up. A good first map."},
 	{"name": "Drowned City", "gen": "generate_city", "seed": 23,
 		"blurb": "A flooded city. The beacon's square sits on an island: five bridges, a maze of streets and houses, a canyon to the north-west. Harder."},
-	{"name": "Debug: night 5", "gen": "generate", "seed": 11, "start_night": 5, "scrap": 3000,
+	{"name": "Debug: night 5", "gen": "generate", "seed": 11, "start_night": 5, "scrap": 3000, "debug": true,
 		"blurb": "For testing the swarm. Graywell Plateau, starting on day 5 with 3000 scrap. F9 shows what the Hive is thinking."},
 ]
+
+
+## Whether map `k` can be picked (or loaded) in this build.
+func map_available(k: int) -> bool:
+	return k >= 0 and k < MAPS.size() and (allow_debug_maps or not MAPS[k].get("debug", false))
+
+
 var _paused := false
 var _speed := 1
 var _zoom_index := 2
@@ -503,7 +513,7 @@ func save_game(file: String) -> bool:
 ## Picks up a saved day: rebuilds its map from the seed, then lays the save over it.
 func load_game(file: String) -> bool:
 	var d := Profile.read_save(file)
-	if d.is_empty() or int(d["map"]) >= MAPS.size():
+	if d.is_empty() or not map_available(int(d["map"])):
 		return false
 	map_index = int(d["map"])
 	_new_game(int(d["seed"]))

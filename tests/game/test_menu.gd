@@ -88,3 +88,27 @@ func test_dawn_autosaves_and_a_loss_is_recorded() -> void:
 	game.hud.show_title()
 	assert_bool(game.hud._continue.visible).is_true()
 	assert_str(game.hud._records.text).contains("Last runs")
+
+
+func test_debug_map_is_hidden_from_release_builds() -> void:
+	var game: Node = await _game()
+	var debug_k := -1
+	for k: int in range(game.MAPS.size()):
+		if game.MAPS[k].get("debug", false):
+			debug_k = k
+	assert_int(debug_k).is_not_equal(-1)
+	game.allow_debug_maps = true
+	assert_bool(game.map_available(debug_k)).is_true()
+	game.map_index = debug_k
+	game._new_game()
+	assert_bool(game.save_game(Profile.SAVE)).is_true()
+	# A release export: the map can't be picked, and its saves don't load or show.
+	game.allow_debug_maps = false
+	assert_bool(game.map_available(debug_k)).is_false()
+	assert_bool(game.map_available(0)).is_true()
+	game.map_index = 0
+	game._new_game()
+	assert_bool(game.load_game(Profile.SAVE)).is_false()
+	assert_int(game.map_index).is_equal(0)
+	game.hud.show_title()
+	assert_bool(game.hud._continue.visible).is_false()

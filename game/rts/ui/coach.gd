@@ -29,6 +29,14 @@ const TIPS := {
 	"weather": ["Weather", "Tonight's weather changes range, speed and light. See the Tonight panel."],
 }
 
+## The same tips for phones and tablets, where they differ.
+const TOUCH_TIPS := {
+	"build": ["Build", "Time is stopped by day. Pick a tool, tap the map. Drag a wall to draw a line."],
+	"start": ["Ready?", "Start the night here."],
+	"night": ["The swarm", "They're wary at first: early nights they probe and pull back. Each night they grow bolder."],
+	"cache": ["Scavenge", "Press and hold to walk the keeper over crates and survivors."],
+}
+
 var game: Node
 var hud: CanvasLayer
 var enabled := true
@@ -127,8 +135,9 @@ func _process(_delta: float) -> void:
 		var q: Array = _queue.pop_front()
 		_open = q[0]
 		_anchor = q[1]
-		_title.text = String(TIPS[_open][0]).to_upper()
-		_text.text = TIPS[_open][1]
+		var tip: Array = TOUCH_TIPS[_open] if TOUCH_TIPS.has(_open) and game.touch != null and game.touch.active else TIPS[_open]
+		_title.text = String(tip[0]).to_upper()
+		_text.text = tip[1]
 		_box.visible = true
 		_box.reset_size()
 		# A point in the world that's off screen: bring it into view.

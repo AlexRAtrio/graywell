@@ -157,3 +157,19 @@ func test_at_night_a_tap_uses_the_ability_and_a_drag_pans() -> void:
 	_drag(0, p, p + Vector2(40, 0))
 	_touch(0, p + Vector2(40, 0), false)
 	assert_float(game.camera.position.x).is_equal_approx(760.0, 0.01)
+
+
+func test_touch_mode_has_a_big_menu_button_and_a_menu_that_fits() -> void:
+	_touch(0, Vector2(320, 180), true)
+	_touch(0, Vector2(320, 180), false)
+	await await_idle_frame()
+	var hud: GameHud = game.hud
+	assert_bool(hud._big_menu.visible).is_true()
+	for b: Button in hud._small_buttons:
+		assert_bool(b.visible).is_false()
+	assert_float(hud._big_menu.size.x).is_greater_equal(30.0)
+	hud.toggle_menu()
+	await await_idle_frame()
+	await await_idle_frame()
+	assert_bool(hud._menu_buttons["log"].visible).is_true()
+	assert_bool(Rect2(0, 0, GameHud.W, GameHud.H).encloses(Rect2(hud.menu.position, hud.menu.size))).is_true()

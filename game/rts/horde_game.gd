@@ -84,6 +84,7 @@ var _last_phase := ""
 var _sim_seed := 0
 var _recorded := false
 var _hive_view: Node2D   # F9: the swarm's mind, for tuning
+var touch: TouchInput    # phone and tablet controls
 
 
 func _ready() -> void:
@@ -103,6 +104,9 @@ func _ready() -> void:
 	camera = Camera2D.new()
 	add_child(camera)
 	camera.make_current()
+	touch = TouchInput.new(self)
+	touch.detect()
+	add_child(touch)
 	Profile.apply_audio()
 	_sfx = SfxScript.new()
 	add_child(_sfx)
@@ -634,7 +638,11 @@ var probe := Vector2.INF
 
 
 func mouse_screen() -> Vector2:
-	return probe if probe.is_finite() else get_viewport().get_mouse_position()
+	if probe.is_finite():
+		return probe
+	if touch != null and touch.active:
+		return touch.pointer
+	return get_viewport().get_mouse_position()
 
 
 func mouse_world() -> Vector2:
@@ -1168,6 +1176,10 @@ func _draw_fx() -> void:
 				_fx.draw_arc(r.get_center(), float(Sim.BUILD[tool]["range"]) * TILE, 0.0, TAU, 96, Color(1, 1, 1, 0.3), 1.0)
 			if tool == "catapult" and ok:
 				_fx.draw_arc(r.get_center(), float(Sim.BUILD["catapult"]["min_range"]) * TILE, 0.0, TAU, 32, Color(1, 0.4, 0.3, 0.4), 1.0)
+		# A finger dragging a wall (or mines, sell, repair): the whole line.
+		for lc: Vector2i in touch.preview_cells():
+			var good := sim.can_place(tool, lc) if tool in ["wall", "mine"] else true
+			_fx.draw_rect(Rect2(Vector2(lc) * TILE, Vector2(TILE, TILE)), Color(1, 1, 1, 0.6) if good else Color(1, 0.3, 0.2, 0.6), false, 1.0)
 
 
 # --- UI ----------------------------------------------------------------------------
@@ -1261,6 +1273,33 @@ func _cell_under_mouse() -> Vector2i:
 	return Vector2i((mouse_world() / TILE).floor())
 
 
+## Right-click, or press and hold on a phone: the keeper walks to cell c, or
+## mans the gun or catapult there.
+func command_keeper(c: Vector2i) -> void:
+	var from := Vector2i(Vector2(sim.keeper["pos"]).round())
+	sim.keeper_post = Vector2i(-1, -1)
+	if sim.occupied(c) and sim.structures[sim.anchor_of(c)]["kind"] in ["turret", "mg", "catapult"]:
+		# Man it: walk to the free cell beside it nearest the keeper.
+		c = sim.anchor_of(c)
+		var best := sim.post_spot(c, from)
+		if best.x >= 0:
+			sim._keeper_path = sim.grid.find_path(from, best)
+			sim.keeper_post = c
+			_say("Keeper to the %s: it fires faster while they're there." % ("catapult" if sim.structures[c]["kind"] == "catapult" else "gun"))
+	elif sim.grid.in_bounds(c) and sim.grid.is_passable(c):
+		sim._keeper_path = sim.grid.find_path(from, c)
+
+
+## A finished touch build: the tool on every cell from `from` to `to` (just
+## `to` when they're the same), then the swarm's routes are worked out again.
+func touch_build(from: Vector2i, to: Vector2i) -> void:
+	_apply_tool(from)
+	for c: Vector2i in _line(from, to):
+		_apply_tool(c)
+	sim._build_flow()
+	_refresh_ui()
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if hud.title_screen.visible:
 		return
@@ -1269,6 +1308,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		if k != null and k.pressed and not k.echo and k.keycode == KEY_ESCAPE:
 			hud.toggle_menu()
 		return
+	if event is InputEventScreenTouch or event is InputEventScreenDrag:
+		touch.handle(event)
+		return
+	if event is InputEventMouse and event.device != InputEvent.DEVICE_ID_EMULATION and event is InputEventMouseMotion:
+		touch.mouse_moved()
+	if touch.active and (event is InputEventMouseMotion or (event is InputEventMouseButton
+			and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE])):
+		return   # in touch mode the fingers do this (and Godot's copies of them as clicks are ignored)
 	var motion := event as InputEventMouseMotion
 	if motion != null:
 		_hover = _cell_under_mouse()
@@ -1296,18 +1343,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif sim.phase == "night":
 				sim.use_ability(ability, get_global_mouse_position() / TILE - Vector2(0.5, 0.5))
 		elif button.pressed and button.button_index == MOUSE_BUTTON_RIGHT:
-			var from := Vector2i(Vector2(sim.keeper["pos"]).round())
-			sim.keeper_post = Vector2i(-1, -1)
-			if sim.occupied(c) and sim.structures[sim.anchor_of(c)]["kind"] in ["turret", "mg", "catapult"]:
-				# Man it: walk to the free cell beside it nearest the keeper.
-				c = sim.anchor_of(c)
-				var best := sim.post_spot(c, from)
-				if best.x >= 0:
-					sim._keeper_path = sim.grid.find_path(from, best)
-					sim.keeper_post = c
-					_say("Keeper to the %s: it fires faster while they're there." % ("catapult" if sim.structures[c]["kind"] == "catapult" else "gun"))
-			elif sim.grid.in_bounds(c) and sim.grid.is_passable(c):
-				sim._keeper_path = sim.grid.find_path(from, c)
+			command_keeper(c)
 		elif button.pressed and button.button_index == MOUSE_BUTTON_WHEEL_UP:
 			_set_zoom(_zoom_index + 1)
 		elif button.pressed and button.button_index == MOUSE_BUTTON_WHEEL_DOWN:
@@ -1402,6 +1438,14 @@ func _pan_with_keys(delta: float) -> void:
 func _set_zoom(index: int) -> void:
 	_zoom_index = clampi(index, 0, ZOOM_LEVELS.size() - 1)
 	camera.zoom = Vector2.ONE * ZOOM_LEVELS[_zoom_index]
+
+
+## Zooms keeping the world point under screen point p where it is (pinch).
+func zoom_at(index: int, p: Vector2) -> void:
+	var mid := Vector2(GameHud.W, GameHud.H) / 2.0
+	var world := camera.position + (p - mid) / camera.zoom.x
+	_set_zoom(index)
+	camera.position = world - (p - mid) / camera.zoom.x
 
 
 ## F12: saves what's on screen as a PNG in the Pictures folder (desktop) or

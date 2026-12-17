@@ -8,7 +8,7 @@ const AUTO := "autosave.dat"
 const RUNS := "runs.cfg"
 const SETTINGS := "settings.cfg"
 const MAX_RUNS := 30
-const DEFAULTS := {"sfx": 0.8, "music": 0.7, "speed": 1, "shake": true, "solid_walls": true, "scripted_ai": false}
+const DEFAULTS := {"sfx": 0.8, "music": 0.7, "speed": 1, "shake": true, "solid_walls": true, "scripted_ai": false, "fps": false}
 
 ## Where the files go. Tests point this somewhere of their own.
 static var dir := "user://"

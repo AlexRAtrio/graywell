@@ -88,6 +88,8 @@ var _upgrade_buttons := {}
 var _tip: PanelContainer
 var _tip_text: Label
 var _pawns: ImageTexture
+var _fps: Label
+var _portrait: PanelContainer
 
 
 func _init(p_game: Node) -> void:
@@ -126,6 +128,23 @@ func _init(p_game: Node) -> void:
 	root.add_child(menu)
 	help.move_to_front()
 	overlay.move_to_front()
+	_build_phone_bits(root)
+
+
+## Frames a second (a setting, for trying it on a phone) and, when a phone is
+## held upright, a card asking to turn it sideways.
+func _build_phone_bits(root: Control) -> void:
+	_fps = _label("", DIM, 9)
+	_fps.position = Vector2(6, TOP + 3)
+	_fps.visible = bool(Profile.setting("fps"))
+	root.add_child(_fps)
+	_portrait = PanelContainer.new()
+	_portrait.add_theme_stylebox_override("panel", _box(BG, AMBER, 10))
+	_portrait.add_child(_label("Turn your phone sideways to play.", TEXT, 10))
+	_portrait.visible = false
+	root.add_child(_portrait)
+	_portrait.reset_size()
+	_portrait.position = ((Vector2(W, H) - _portrait.size) / 2.0).round()
 
 
 # --- Theme ---------------------------------------------------------------------
@@ -284,6 +303,7 @@ func _build_top(root: Control) -> void:
 	night.add_child(_readout([_icon("heart"), _keeper_bar, _top["keeper"]]))
 	row.add_child(night)
 	_night_group = night
+	row.add_child(_small_button("menu", "Menu (Esc)", toggle_menu))
 	row.add_child(_small_button("log", "Message log (L)", toggle_log))
 	row.add_child(_small_button("help", "How to play (H)", toggle_help))
 
@@ -686,13 +706,13 @@ func _refresh_tip() -> void:
 		if sim.keeper_mans(c):
 			lines.append("The keeper is on it")
 		elif not gun.is_empty() or kind == "catapult":
-			lines.append("Right-click: keeper mans it")
+			lines.append("Hold: keeper mans it" if _touch() else "Right-click: keeper mans it")
 		if c == sim.marked:
 			lines.append("The swarm remembers this one")
 		text = "\n".join(lines)
 	elif on_map and sim.bridge_at(c) >= 0:
 		title = "Bridge"
-		text = "Blown. Repair tool by day to rebuild (60)." if sim.bridge_is_blown(sim.bridge_at(c)) else "B to blow it (20). Whatever is on it drowns."
+		text = "Blown. Repair tool by day to rebuild (60)." if sim.bridge_is_blown(sim.bridge_at(c)) else "%s to blow it (20). Whatever is on it drowns." % ("Sell tool" if _touch() else "B")
 	_tip.visible = title != ""
 	_mind.visible = _mind_i >= 0 and sim.phase == "night"
 	if _tip.visible:
@@ -1180,7 +1200,7 @@ func _build_menu() -> PanelContainer:
 			refresh())
 		sp.add_child(b)
 	_menu_settings.add_child(sp)
-	for spec: Array in [["shake", "Screen shake"], ["tips", "Tips"], ["solid_walls", "Solid walls*"]]:
+	for spec: Array in [["shake", "Screen shake"], ["tips", "Tips"], ["fps", "Show FPS"], ["solid_walls", "Solid walls*"]]:
 		var row := HBoxContainer.new()
 		row.add_child(_fixed_label(spec[1], 78))
 		var b := Button.new()
@@ -1194,6 +1214,8 @@ func _build_menu() -> PanelContainer:
 		var key: String = spec[0]
 		b.toggled.connect(func(on: bool) -> void:
 			b.text = "On" if on else "Off"
+			if key == "fps":
+				_fps.visible = on
 			if key != "tips":
 				Profile.set_setting(key, on)
 			elif on:
@@ -1291,6 +1313,12 @@ func tick(delta: float) -> void:
 	var sim: HordeSim = game.sim
 	if sim == null:
 		return
+	if _fps.visible:
+		_fps.text = "%d fps" % Engine.get_frames_per_second()
+	var win := DisplayServer.window_get_size()
+	_portrait.visible = _touch() and win.y > win.x
+	if _portrait.visible:
+		_portrait.move_to_front()
 	_beacon_bar.max_value = HordeSim.BEACON_HP
 	_beacon_bar.value = maxi(0, sim.beacon_hp)
 	_top["beacon"].text = str(maxi(0, sim.beacon_hp))
@@ -1345,14 +1373,22 @@ func tick(delta: float) -> void:
 
 func _hint_text() -> String:
 	var sim: HordeSim = game.sim
+	var touch := _touch()
 	match sim.phase:
 		"day":
-			return "Right-click: move keeper"
+			return "Hold: move keeper · two fingers: move, pinch: zoom" if touch else "Right-click: move keeper"
 		"night":
 			if game._paused:
-				return "Paused (Space)"
+				return "Paused" if touch else "Paused (Space)"
+			if touch:
+				return "Tap: %s · hold: move keeper · drag: look" % game.ability
 			return "Left-click: %s · right-click: move" % game.ability
-	return "Esc: menu"
+	return "" if touch else "Esc: menu"
+
+
+## Whether the phone and tablet controls are on.
+func _touch() -> bool:
+	return game.touch != null and game.touch.active
 
 
 const MANUAL := {
@@ -1366,5 +1402,5 @@ const MANUAL := {
 	"Swarm AI": "Picked on the title screen, for the whole game.\n[b]Adaptive[/b]: the Hive plans each night (probe, hammer, pincer...), scouts your sides, switches attack within seconds when one fails, pours in through a broken wall and remembers your base from night to night.\n[b]Scripted[/b]: five set plans (flood from all sides, spearhead, pincer, siege with brutes first, feint) picked at random, a new one every 30-45 s. They come straight in on their side and smash what is in the way.\nEither way every change of plan is called out and drawn as an arrow. F9 shows what the swarm is thinking.",
 	"How they think": "Every alien has a [b]nerve[/b] (how safe it feels) and a comfort zone. About once a second it weighs four moves: push on, take the careful route, hold back in the dark, or charge, and picks the most useful one that keeps it as safe as it likes. Danger it knows about, light and losses shake it; darkness, numbers, and seeing a building fall steady it. Point at an alien at night to see this.\n\nThe swarm [b]learns[/b]: it guesses where your guns are from where it dies, and those who get away tell the rest (red on the map by day). Old knowledge fades, so moving guns fools it. Each night it is bolder, and it changes its makeup to answer your defences.\n\nEach night the Hive picks a [b]plan[/b] (the night preview hints at it): probe your sides first, hammer your weakest side, or hit two sides at once. It sends [b]squads[/b] in waves, not a steady stream: they gather out of range and go in together. When a squad is being slaughtered it [b]changes plan on the spot[/b]: it slides to another side or calls crushers and bloaters for the wall in its way, and you'll see it called out with an arrow. It remembers where it died. A slaughter can make survivors [color=#e07a6a]furious[/color] instead of afraid.",
 	"Weather and bridges": "Each night has weather, shown in the top bar.\n[b]Fog[/b]: your guns reach a third less and lights dim, but the swarm sees little and guesses badly.\n[b]Rain[/b]: the swarm is slowed and lights dim.\n[b]Snow[/b]: everyone is slowed and the river freezes, so it can be crossed anywhere.\n\n[b]B[/b] over a bridge blows it up (20 scrap): whatever is on it drowns. Rebuild it by day with Repair (60).",
-	"Controls": "[b]WASD[/b] or arrows: move the camera (hold [b]Shift[/b] to go faster). Mouse wheel: zoom. Middle-drag: pan.\n[b]1-0[/b]: tools by day, abilities (1-3) at night.\n[b]Enter[/b]: start the night.  [b]Space[/b]: pause.  [b]F[/b]: speed 1-2-4-8x.\n[b]B[/b]: blow the bridge under the cursor.\n[b]L[/b]: message log.  [b]H[/b]: this manual.  [b]Esc[/b]: menu (save, load, settings, restart).  [b]F11[/b]: fullscreen on/off.  [b]F12[/b]: screenshot.",
+	"Controls": "[b]On a phone or tablet:[/b] tap to use a tool (drag a wall to draw a line; lift on the tool bar to cancel). Press and hold to walk the keeper, or to man a gun. Two fingers drag the map; pinch to zoom. At night tap to use the ability and drag to look around. The buttons top right open the menu, log and manual.\n\n[b]WASD[/b] or arrows: move the camera (hold [b]Shift[/b] to go faster). Mouse wheel: zoom. Middle-drag: pan.\n[b]1-0[/b]: tools by day, abilities (1-3) at night.\n[b]Enter[/b]: start the night.  [b]Space[/b]: pause.  [b]F[/b]: speed 1-2-4-8x.\n[b]B[/b]: blow the bridge under the cursor.\n[b]L[/b]: message log.  [b]H[/b]: this manual.  [b]Esc[/b]: menu (save, load, settings, restart).  [b]F11[/b]: fullscreen on/off.  [b]F12[/b]: screenshot.",
 }

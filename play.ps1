@@ -1,7 +1,8 @@
 # Opens the game. Uses $env:GODOT if set, otherwise the build in tools/godot/.
 # Run with: powershell -ExecutionPolicy Bypass -File .\play.ps1
 # Another scene: ... -File .\play.ps1 res://path/to/scene.tscn
-param([string]$Scene = "")
+# Phone controls with the mouse as a finger: ... -File .\play.ps1 -Touch
+param([string]$Scene = "", [switch]$Touch)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
@@ -20,4 +21,5 @@ $ErrorActionPreference = "Continue"
 & $godot --headless --path . --import 2>&1 | Out-Null
 $launch = @("--path", ".")
 if ($Scene) { $launch += $Scene }
+if ($Touch) { $launch += @("--", "--touch") }
 Start-Process $godot -ArgumentList $launch

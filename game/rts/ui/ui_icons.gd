@@ -124,6 +124,10 @@ const ART := {
 		"...kkkkk...", "..kwwwwwk..", ".kwwkkkwwk.", ".kkk...kwk.", ".....kkwk..",
 		"....kwwk...", "....kwk....", "....kkk....", "....kwk....", "....kkk....", "...........",
 	],
+	"menu": [
+		"...........", ".kkkkkkkkk.", ".kwwwwwwwk.", ".kkkkkkkkk.", ".kwwwwwwwk.",
+		".kkkkkkkkk.", ".kwwwwwwwk.", ".kkkkkkkkk.", "...........", "...........", "...........",
+	],
 	"log": [
 		".kkkkkkkk..", ".kwwwwwwk..", ".kwkkkkwk..", ".kwwwwwwk..", ".kwkkkwwk..",
 		".kwwwwwwk..", ".kwkkkkwk..", ".kwwwwwwk..", ".kkkkkkkk..", "...........", "...........",

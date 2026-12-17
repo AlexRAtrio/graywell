@@ -89,6 +89,10 @@ var _tip: PanelContainer
 var _tip_text: Label
 var _pawns: ImageTexture
 var _fps: Label
+var _small_buttons: Array[Button] = []
+## Touch only: one thumb-sized menu button under the top bar, in place of the
+## small menu, log and help buttons.
+var _big_menu: Button
 var _portrait: PanelContainer
 
 
@@ -133,7 +137,19 @@ func _init(p_game: Node) -> void:
 
 ## Frames a second (a setting, for trying it on a phone) and, when a phone is
 ## held upright, a card asking to turn it sideways.
+const BIG_MENU := Rect2(4, TOP + 4, 34, 26)
+
+
 func _build_phone_bits(root: Control) -> void:
+	_big_menu = Button.new()
+	_big_menu.icon = UiIcons.get_icon("menu")
+	_big_menu.focus_mode = Control.FOCUS_NONE
+	_big_menu.custom_minimum_size = Vector2(BIG_MENU.size)
+	_big_menu.position = BIG_MENU.position
+	_big_menu.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_big_menu.pressed.connect(toggle_menu)
+	_big_menu.visible = false
+	root.add_child(_big_menu)
 	_fps = _label("", DIM, 9)
 	_fps.position = Vector2(6, TOP + 3)
 	_fps.visible = bool(Profile.setting("fps"))
@@ -303,9 +319,10 @@ func _build_top(root: Control) -> void:
 	night.add_child(_readout([_icon("heart"), _keeper_bar, _top["keeper"]]))
 	row.add_child(night)
 	_night_group = night
-	row.add_child(_small_button("menu", "Menu (Esc)", toggle_menu))
-	row.add_child(_small_button("log", "Message log (L)", toggle_log))
-	row.add_child(_small_button("help", "How to play (H)", toggle_help))
+	for spec: Array in [["menu", "Menu (Esc)", toggle_menu], ["log", "Message log (L)", toggle_log], ["help", "How to play (H)", toggle_help]]:
+		var b := _small_button(spec[0], spec[1], spec[2])
+		row.add_child(b)
+		_small_buttons.append(b)
 
 
 ## A thin amber line along a bar's inner edge, brighter at the ends.
@@ -1146,6 +1163,9 @@ func _build_menu() -> PanelContainer:
 		["manual", "Manual", func() -> void:
 			menu.visible = false
 			toggle_help()],
+		["log", "Message log", func() -> void:
+			menu.visible = false
+			toggle_log()],
 		["restart", "Restart map", func() -> void: game.restart()],
 		["title", "Quit to title", func() -> void: game.quit_to_title()],
 		["quit", "Quit game", func() -> void: game.get_tree().quit()],
@@ -1162,6 +1182,7 @@ func _build_menu() -> PanelContainer:
 		_menu_main.add_child(b)
 		_menu_buttons[it[0]] = b
 	_menu_buttons["quit"].visible = not OS.has_feature("web")
+	_menu_buttons["log"].visible = false   # touch only: the L key does it
 	# Settings page.
 	_menu_settings = VBoxContainer.new()
 	_menu_settings.add_theme_constant_override("separation", 5)
@@ -1242,6 +1263,17 @@ func _fixed_label(text: String, w: float) -> Label:
 func _show_menu_page(settings: bool) -> void:
 	_menu_main.visible = not settings
 	_menu_settings.visible = settings
+	# Thumb-sized rows on a touch screen.
+	var touch := _touch()
+	_menu_buttons["log"].visible = touch
+	for page: VBoxContainer in [_menu_main, _menu_settings]:
+		for c: Node in page.get_children():
+			if c is Button:
+				(c as Button).custom_minimum_size.y = 22.0 if touch else 0.0
+			elif c is HBoxContainer:
+				for cc: Node in c.get_children():
+					if cc is Button:
+						(cc as Button).custom_minimum_size.y = 20.0 if touch else 0.0
 	var day: bool = game.sim.phase == "day"
 	var save_btn: Button = _menu_buttons["save"]
 	save_btn.disabled = not day
@@ -1315,8 +1347,17 @@ func tick(delta: float) -> void:
 		return
 	if _fps.visible:
 		_fps.text = "%d fps" % Engine.get_frames_per_second()
+	var touch := _touch()
+	for b: Button in _small_buttons:
+		b.visible = not touch
+	_big_menu.visible = touch
+	_fps.position.x = BIG_MENU.end.x + 4 if touch else 6.0
+	# The log opens under the big menu button.
+	_log.position.y = BIG_MENU.end.y + 4 if touch else TOP + 6.0
+	_log.custom_minimum_size.y = H - BOTTOM - 24 - _log.position.y
+	_log.size.y = _log.custom_minimum_size.y
 	var win := DisplayServer.window_get_size()
-	_portrait.visible = _touch() and win.y > win.x
+	_portrait.visible = touch and win.y > win.x
 	if _portrait.visible:
 		_portrait.move_to_front()
 	_beacon_bar.max_value = HordeSim.BEACON_HP

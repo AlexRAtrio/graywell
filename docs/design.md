@@ -1,12 +1,12 @@
 # Graywell — design brief, v2
 
-*Working title (see the name notes in `archive/design-v1-turn-based.md`).*
+*Working title.*
 
 A **top-down, real-time horde defence** game in pixel art, built in **Godot 4**. One keeper and a ring of **automatic** defences hold a beacon against nights of raiders that come by the thousand. Each raider is a tiny, readable humanoid figure. The horde isn't mindless: **fear spreads through it**. Kill enough of them fast, light them up or blow a hole in a column, and a whole flank breaks, routs and tramples back into the ones behind. Breaking the crowd's nerve is the strategy, not only killing it.
 
 References for feel and scale: They Are Billions, Diplomacy is Not an Option, Million Orcs. What they don't have is a horde that can panic.
 
-v1 (turn-based tactics with a per-raider stance meter) is in `archive/design-v1-turn-based.md`. The setting and lore carry over unchanged: Kessa, Relay Beacon 7, the town of Graywell, the Scrapjacks.
+v1 (turn-based tactics with a per-raider stance meter) came first. The setting and lore carry over unchanged: Kessa, Relay Beacon 7, the town of Graywell, the Scrapjacks.
 
 ---
 

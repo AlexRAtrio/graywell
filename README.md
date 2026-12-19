@@ -2,7 +2,13 @@
 
 A top-down, real-time horde defence game in pixel art, built in Godot 4.7. One keeper and a ring of automatic defences hold a beacon through the night against an alien swarm that comes by the thousand, and that reads your defences and decides when to push, flank or break.
 
-See [docs/design.md](docs/design.md) for the design brief and milestones.
+![The swarm closing on the beacon](docs/itch/screenshot_swarm.png)
+
+| Building the base | Holding the line |
+| --- | --- |
+| ![Base](docs/itch/screenshot_base.png) | ![Assault](docs/itch/screenshot_assault.png) |
+
+See [docs/design.md](docs/design.md) for the design brief and milestones, and [docs/hive.md](docs/hive.md) for how the swarm thinks.
 
 ## Running
 
@@ -18,8 +24,11 @@ See [docs/design.md](docs/design.md) for the design brief and milestones.
 - `game/spike/topdown_map.gd` the top-down map base the game builds on.
 - `tests/` gdUnit4 suites for `core/` and the HUD.
 - `addons/gdUnit4/` vendored gdUnit4.
-- `docs/archive/` the original turn-based design (v1).
 
 ## Workflow
 
 One branch and one PR per milestone. Àlex playtests each milestone before merging.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Everything in the game is made in code; third-party software is listed in [CREDITS.md](CREDITS.md).

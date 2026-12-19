@@ -1,5 +1,7 @@
 # Graywell
 
+**[Play Graywell on itch.io](https://alexratrio.itch.io/graywell)**, in the browser or as a download for Windows and macOS.
+
 A top-down, real-time horde defence game in pixel art, built in Godot 4.7. One keeper and a ring of automatic defences hold a beacon through the night against an alien swarm that comes by the thousand, and that reads your defences and decides when to push, flank or break.
 
 ![The swarm closing on the beacon](docs/itch/screenshot_swarm.png)
